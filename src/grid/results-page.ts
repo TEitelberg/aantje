@@ -2,6 +2,7 @@
 // The results page of the SQL editor: a tab for the messages, one for each result set and one for the chart of each
 // result set of rows. The rules (which tab is selected, the texts) are in results-model.ts; the views of the tabs are
 // in results-views.ts.
+import { resultActions } from '../optional/results';
 import { el } from '../shell/dom';
 import { tabAfterKey } from '../shell/blocks';
 import { chartMemory, rememberChart } from './chart-view';
@@ -54,8 +55,16 @@ export function resultsPage(app: HTMLElement, host: HostPort): ResultsPage {
   open.title = 'Opens the statement that ran in a new SQL editor on the same connection';
   open.hidden = true;
   open.addEventListener('click', () => host.post({ type: 'openQuery' }));
+  // The buttons of an optional module after a run it has to do with (#164); none in a build without it.
+  const actions = resultActions.map((action) => {
+    const button = el('button', 'open', action.label);
+    button.title = action.title;
+    button.hidden = true;
+    button.addEventListener('click', () => host.post({ type: 'resultAction', id: action.id }));
+    return { action, button };
+  });
   const bar = el('div', 'tabbar');
-  bar.append(tablist, runLine, open);
+  bar.append(tablist, runLine, open, ...actions.map(({ button }) => button));
   const pane = el('div', 'pane');
   pane.setAttribute('role', 'tabpanel');
   app.replaceChildren(bar, pane);
@@ -132,6 +141,7 @@ export function resultsPage(app: HTMLElement, host: HostPort): ResultsPage {
       .filter((part) => part !== '')
       .join(' · ');
     open.hidden = current.built !== true;
+    for (const { action, button } of actions) button.hidden = !action.offered(current);
     if (on === 'messages') {
       messages ??= messagesView(host);
       messages.update(current);

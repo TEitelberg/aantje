@@ -1,8 +1,13 @@
-import { openingSignature } from '../connections/profile';
 import type { ConnectionProfile } from '../connections/profile';
+import { claim, deny, hasReadOnlySessions, holdsFileExclusively, signatureOf, unclaim } from './editor-ports';
+import type { Claimant, EditorConnection, ExplorerPort, ModuleConnectionRef, QueryUi } from './editor-ports';
+
+export { holdsFileExclusively } from './editor-ports';
+export type { EditorConnection, ExplorerPort, ModuleConnectionRef, QueryUi } from './editor-ports';
 import { AantjeError, userMessageOf } from '../errors';
 import type { GridColumn, GridValue } from '../data/types';
 import { queryCancelled } from '../catalog/drivers/limits';
+import { endedNotice } from './invalidated';
 import { RunRecord } from './history';
 import type { QueryHistory } from './history';
 import {
@@ -11,15 +16,15 @@ import {
   initialValues,
   ParameterMemory,
   parseParameterHeader,
-  runParameters,
+  resolveRunParameters,
   scriptParameters,
   usageProblem,
 } from './parameters';
-import type { RunParameters, ScriptParameter } from './parameters';
+import type { RunParameters } from './parameters';
 import { MAX_RESULT_CELLS } from './results';
 import type { ResultsView, RunSummary } from './results';
 import { DEFAULT_RUN_SETTINGS, runGuards } from './run-guards';
-import type { CommitMessageStore, GuardUi, RunSettings } from './run-guards';
+import type { CommitMessageStore, RunSettings } from './run-guards';
 import type { SessionMode, SqlEvent, SqlSession, TransactionState } from './session';
 import type { SqlToken } from './tokens';
 import { RunTracker } from './run-tracker';
@@ -30,7 +35,7 @@ export interface RunScript {
   readonly base: number;
   /** The text is not in the document: its positions lead nowhere, and it can be opened as a new query. */
   readonly built?: boolean;
-  /** Its statements go into the Query History: Run Query, Run Statement and Execute; not Explain, Analysis, Statistics. */
+  /** Its statements go into the Query History: Execute Query on DuckLake, Run Statement and Execute; not Explain, Analysis, Statistics. */
   readonly record?: boolean;
   /** The `COPY` of Run to File: it writes a local file and changes no lake, so the run asks for no commit message. */
   readonly toFile?: boolean;
@@ -77,32 +82,6 @@ export interface EditorRef {
   text?(): string;
 }
 
-/** The explorer, as far as the editor needs it. */
-export interface ExplorerPort {
-  status(connectionId: string): 'disconnected' | 'connecting' | 'connected' | 'error';
-  disconnect(connectionId: string): Promise<void>;
-  /** Reconnects a connection that the editor disconnected, once its session failed to open or closed. */
-  connect(connectionId: string): void;
-  /** Reloads the connection so that the tree shows what a run changed. */
-  refresh(connectionId: string): void;
-}
-
-export interface QueryUi extends GuardUi {
-  info(message: string): void;
-  /** The id of the chosen connection, or undefined when the user cancels. */
-  pickConnection(profiles: readonly ConnectionProfile[]): Promise<string | undefined>;
-  /** Shows progress with a Cancel button that aborts the task's signal. */
-  withProgress<T>(title: string, task: (cancel: AbortSignal) => Promise<T>): Promise<T>;
-  /**
-   * The dialog of the parameters (`parameters.vscode.ts`): the values by name, or undefined when cancelled. Without it a
-   * run asks for none, and DuckDB reports a placeholder that has no value.
-   */
-  askParameters?(
-    parameters: readonly ScriptParameter[],
-    initial: Readonly<Record<string, string>>,
-  ): Promise<Record<string, string> | undefined>;
-}
-
 /**
  * A further connection that the session of one document attaches read-only, under `alias`: the source of Script as
  * Update of Data Compare. `dataPath` limits its storage secret.
@@ -115,9 +94,11 @@ export interface SessionAttachment {
 
 interface QueryEditorDeps {
   readonly profiles: {
-    list(): readonly ConnectionProfile[];
-    get(id: string): ConnectionProfile | undefined;
+    list(): readonly EditorConnection[];
+    get(id: string): EditorConnection | undefined;
   };
+  /** The session of a connection of an optional module, which has no lake (#185). */
+  openModuleSession?(connection: ModuleConnectionRef, signal: AbortSignal): Promise<SqlSession>;
   openSession(
     profile: ConnectionProfile,
     mode: SessionMode,
@@ -150,6 +131,8 @@ interface QueryEditorState {
   readonly connectionId: string;
   readonly connectionName: string;
   readonly mode: SessionMode;
+  /** The profile of the connection is read-only, whichever mode the session has. */
+  readonly readOnly: boolean;
   /** Whether the session can switch to the other mode; a Quack session has full access only. */
   readonly switchable: boolean;
   readonly running: boolean;
@@ -163,7 +146,7 @@ interface QueryEditorChange {
   readonly association: boolean;
 }
 
-interface Entry {
+interface Entry extends Claimant {
   connectionId: string;
   name: string;
   /** The opening signature of the connection as the editor got it; a change closes the session. */
@@ -186,6 +169,10 @@ interface Entry {
   attach?: SessionAttachment & { signature: string };
   /** "Run Anyway for This Session" of an UPDATE or DELETE without WHERE; the next session asks again. */
   writesConfirmed: { value: boolean };
+  /** What a module gives the session has changed while a statement runs: the session closes when it ends (#425). */
+  outdated?: boolean;
+  /** Hidden reads that were asked for and wait for an older one to stop (#416). */
+  waiting?: number;
 }
 
 /** The SQL editor without the VS Code API: one session per document, opened at the first run. */
@@ -214,8 +201,9 @@ export class QueryEditors {
       connectionId: entry.connectionId,
       connectionName: profile.name,
       mode: modeOf(entry, profile),
+      readOnly: profile.kind !== 'module' && profile.readOnly === true,
       switchable: hasReadOnlySessions(profile),
-      running: entry.run !== undefined || entry.quiet !== undefined,
+      running: entry.run !== undefined || entry.quiet !== undefined || (entry.waiting ?? 0) > 0,
       sessionOpen: entry.session !== undefined,
       inTransaction: entry.session?.inTransaction ?? 'none',
     };
@@ -231,7 +219,7 @@ export class QueryEditors {
       throw new AantjeError('INVALID_PROFILE', 'The connection does not exist (any more).');
     }
     const attached = attach && this.deps.profiles.get(attach.connectionId);
-    if (attach && !attached) {
+    if (attach && (!attached || attached.kind === 'module' || profile.kind === 'module')) {
       throw new AantjeError('INVALID_PROFILE', 'The connection to attach does not exist (any more).');
     }
     const entry = this.entries.get(editor.key);
@@ -247,11 +235,11 @@ export class QueryEditors {
     this.entries.set(editor.key, {
       connectionId,
       name: editor.name,
-      signature: openingSignature(profile),
+      signature: signatureOf(profile),
       reconnect: false,
       base: 0,
       writesConfirmed: { value: false },
-      ...(attach && attached ? { attach: { ...attach, signature: openingSignature(attached) } } : {}),
+      ...(attach && attached ? { attach: { ...attach, signature: signatureOf(attached) } } : {}),
     });
     this.fire({ key: editor.key, association: true });
   }
@@ -330,7 +318,8 @@ export class QueryEditors {
     );
     if (!answers) return undefined;
     this.memory.remember(editor.key, answers, defaultsOf(parameters));
-    const checked = runParameters(parameters, answers);
+    // A type of a module may ask a service for its text (a model for a vector): it gets two minutes.
+    const checked = await resolveRunParameters(parameters, answers, AbortSignal.timeout(120_000));
     if ('problem' in checked) {
       ui.info(checked.problem);
       return undefined;
@@ -342,8 +331,9 @@ export class QueryEditors {
    * Runs statements of aantje on the session of the editor, hidden from the results and the Query History: the summary
    * of the columns, Aggregate in DuckDB, the count before a Markdown file. `work` gets a function that runs one statement
    * and returns its result set (at most `QUIET_MAX_ROWS` rows). It opens the session when none is open, refuses while a
-   * run of the editor is active, and gives way to a later call or run, which cancels it. `progress` shows a notification
-   * with Cancel. Throws `ABORTED` when cancelled, `QUERY_FAILED` with the session's message when a statement fails.
+   * run of the editor is active or a transaction is open, and gives way to a later call or run, which cancels it.
+   * `progress` shows a notification with Cancel. Throws `ABORTED` when cancelled, `QUERY_FAILED` with the session's
+   * message when a statement fails.
    */
   async quiet<T>(
     key: string,
@@ -355,7 +345,14 @@ export class QueryEditors {
     if (!entry || !profile) {
       throw new AantjeError('QUERY_FAILED', 'This editor has no connection (any more). Run the query again.');
     }
-    await stopQuiet(entry);
+    // A caller that asks `running` sees this read from now on, also while it waits for an older one to stop (#416). The count
+    // ends in the same step that sets `entry.quiet`, so there is no moment in which neither shows.
+    entry.waiting = (entry.waiting ?? 0) + 1;
+    try {
+      await stopQuiet(entry);
+    } finally {
+      entry.waiting -= 1;
+    }
     if (entry.run) {
       throw new AantjeError(
         'QUERY_FAILED',
@@ -372,7 +369,7 @@ export class QueryEditors {
       if (cancel?.aborted) abort();
       const session = await this.sessionOf(entry, profile, control.signal);
       return work(async (sql) => {
-        if (control.signal.aborted) throw queryCancelled();
+        deny(session, control.signal);
         let result: QuietResult | undefined;
         for await (const event of session.run(sql, { signal: control.signal, maxRows: QUIET_MAX_ROWS })) {
           if (event.kind === 'error') {
@@ -393,6 +390,8 @@ export class QueryEditors {
     } finally {
       outer?.removeEventListener('abort', abort);
       if (entry.quiet?.control === control) entry.quiet = undefined;
+      // A session whose database DuckDB invalidated runs nothing more: it ends, and the next run opens a new one.
+      if (entry.session?.invalidated || (entry.outdated && !entry.run)) await this.closeSession(entry);
       this.fire({ key, association: false });
     }
   }
@@ -430,25 +429,20 @@ export class QueryEditors {
       return;
     }
     entry.override = modeOf(entry, profile) === 'read-only' ? 'read-write' : 'read-only';
-    await this.closeSession(entry);
-    this.fire({ key, association: false });
+    await this.close(key, entry);
   }
 
   /** Closes the session; the document stays associated and the next run opens a new one. */
   async closeSessionOf(key: string): Promise<void> {
     const entry = this.entries.get(key);
     if (!entry) return;
-    await this.closeSession(entry);
-    this.fire({ key, association: false });
+    await this.close(key, entry);
   }
 
   /** Closes the sessions of a connection, whose next run opens a new one: new sign-in values of its storage apply then. */
   async closeSessionsOf(connectionId: string): Promise<void> {
     for (const [key, entry] of [...this.entries]) {
-      if (entry.connectionId === connectionId) {
-        await this.closeSession(entry);
-        this.fire({ key, association: false });
-      }
+      if (entry.connectionId === connectionId) await this.close(key, entry);
     }
   }
 
@@ -461,27 +455,34 @@ export class QueryEditors {
     this.fire({ key, association: true });
   }
 
-  /** A deleted connection detaches its documents; an edited one closes its sessions. */
-  async profilesChanged(): Promise<void> {
+  /** A deleted connection detaches its documents; an edited one closes its sessions, and so does a session that `stale` names (#397). */
+  async profilesChanged(
+    stale?: (session: SqlSession, connectionId: string) => boolean | Promise<boolean>,
+  ): Promise<void> {
     for (const [key, entry] of [...this.entries]) {
       const profile = this.deps.profiles.get(entry.connectionId);
       if (!profile) {
         this.entries.delete(key);
         await this.closeSession(entry);
         this.fire({ key, association: true });
-      } else if (openingSignature(profile) !== entry.signature) {
-        entry.signature = openingSignature(profile);
+      } else if (signatureOf(profile) !== entry.signature) {
+        entry.signature = signatureOf(profile);
         entry.override = undefined;
-        await this.closeSession(entry);
-        this.fire({ key, association: false });
+        await this.close(key, entry);
       } else if (entry.attach) {
         // The attached connection was edited or removed: the next run opens the session again, or says it is gone.
         const attached = this.deps.profiles.get(entry.attach.connectionId);
-        if (!attached || openingSignature(attached) !== entry.attach.signature) {
-          if (attached) entry.attach.signature = openingSignature(attached);
-          await this.closeSession(entry);
-          this.fire({ key, association: false });
+        if (!attached || signatureOf(attached) !== entry.attach.signature) {
+          if (attached) entry.attach.signature = signatureOf(attached);
+          await this.close(key, entry);
         }
+      }
+      const { session } = entry;
+      if (session && (await stale?.(session, entry.connectionId))) {
+        // A statement that runs finishes first: closing the session now would abort it, and a long write would be lost
+        // for a change of a setting that the user may not know of (#425).
+        if (entry.run || entry.quiet) entry.outdated = true;
+        else await this.close(key, entry);
       }
     }
   }
@@ -529,7 +530,7 @@ export class QueryEditors {
   private async execute(
     key: string,
     entry: Entry,
-    profile: ConnectionProfile,
+    profile: EditorConnection,
     script: RunScript,
     around: RunAround | undefined,
     asked: Asked,
@@ -565,6 +566,7 @@ export class QueryEditors {
       return this.finishRun(profile, run);
     } finally {
       entry.run = undefined;
+      if (entry.session?.invalidated || (entry.outdated && !entry.quiet)) await this.closeSession(entry);
       this.fire({ key, association: false });
     }
   }
@@ -604,27 +606,37 @@ export class QueryEditors {
         run.statementEvent(around?.event?.(event) ?? event);
       for (const event of (await around?.report()) ?? []) run.forward(event);
     } finally {
-      // Settings go back even after a failure or a cancel; an earlier run's leftovers get another try.
-      await this.restore(entry, quiet, around);
+      // Settings go back even after a failure or a cancel; an earlier run's leftovers get another try. A session whose
+      // database DuckDB invalidated takes them with it, and refuses the statements that would put them back.
+      if (session.invalidated) await around?.dispose();
+      else await this.restore(entry, quiet, around);
     }
   }
 
   // After the run, ended or not: its statements into the history, the explorer reloaded, the summary shown.
-  private finishRun(profile: ConnectionProfile, run: RunTracker): RunSummary {
+  private finishRun(profile: EditorConnection, run: RunTracker): RunSummary {
     const { session, control } = run;
     if (run.record) {
       const mask = (text: string): string => session?.mask(text) ?? text;
       void this.deps.history?.record(profile.id, run.record.finish(control.signal.aborted), mask);
     }
     // Only a committed change counts, so the explorer is refreshed even when the script ends with a BEGIN.
-    if (run.catalogChanged && !holdsFileExclusively(profile, session?.mode ?? 'read-only')) {
+    if (
+      run.catalogChanged &&
+      profile.kind !== 'module' &&
+      !holdsFileExclusively(profile, session?.mode ?? 'read-only')
+    ) {
       this.refreshExplorer(profile.id);
     }
+    // The levels of a module connection are the module's: it reads them again as it does below a lake.
+    if (run.moduleChanged || (run.catalogChanged && profile.kind === 'module'))
+      this.deps.explorer.reread?.(profile.id);
     const summary = {
       cancelled: control.signal.aborted,
       failed: run.failed,
       elapsedMs: run.elapsed(),
-      inTransaction: session?.inTransaction ?? 'none',
+      // A session whose database DuckDB invalidated ends after the run, and its transaction with it.
+      inTransaction: session?.invalidated ? 'none' : (session?.inTransaction ?? 'none'),
     };
     this.deps.results.end(run.target, summary);
     return summary;
@@ -649,24 +661,33 @@ export class QueryEditors {
     if (this.deps.explorer.status(connectionId) === 'connected') this.deps.explorer.refresh(connectionId);
   }
 
-  private async sessionOf(
-    entry: Entry,
-    profile: ConnectionProfile,
-    signal: AbortSignal,
-  ): Promise<SqlSession> {
+  private async sessionOf(entry: Entry, profile: EditorConnection, signal: AbortSignal): Promise<SqlSession> {
     const mode = modeOf(entry, profile);
     if (entry.session) return entry.session;
+    const opened = signatureOf(profile);
     const { explorer, ui } = this.deps;
-    // A writable session locks a DuckDB file exclusively, so the explorer must release it before the session attaches.
-    const exclusive = holdsFileExclusively(profile, mode);
-    const letGo = exclusive && explorer.status(profile.id) === 'connected';
-    if (exclusive) await explorer.disconnect(profile.id);
-    const attached = entry.attach && this.deps.profiles.get(entry.attach.connectionId);
+    const found = entry.attach && this.deps.profiles.get(entry.attach.connectionId);
+    const attached = found?.kind === 'module' ? undefined : found;
     if (entry.attach && !attached) {
       throw new AantjeError(
         'INVALID_PROFILE',
         'The connection that this document reads as its source was removed, so its session cannot attach it.',
       );
+    }
+    // A writable session locks a DuckDB file exclusively, so the explorer must release it before the session attaches.
+    const exclusive = claim(entry, this.entries.values(), profile, mode);
+    const letGo = exclusive && explorer.status(profile.id) === 'connected';
+    if (exclusive) await explorer.disconnect(profile.id);
+    if (profile.kind === 'module') {
+      if (!this.deps.openModuleSession) {
+        throw new AantjeError(
+          'INVALID_PROFILE',
+          'The connection of this document belongs to a module that is not here.',
+        );
+      }
+      entry.session = await this.deps.openModuleSession(profile, signal);
+      await this.refuseStale(entry, opened);
+      return entry.session;
     }
     try {
       entry.session = await this.deps.openSession(
@@ -675,6 +696,13 @@ export class QueryEditors {
         signal,
         entry.attach && attached ? { ...entry.attach, profile: attached } : undefined,
       );
+    } catch (error) {
+      unclaim(entry);
+      if (letGo) explorer.connect(profile.id);
+      throw error;
+    }
+    try {
+      await this.refuseStale(entry, opened);
     } catch (error) {
       if (letGo) explorer.connect(profile.id);
       throw error;
@@ -686,7 +714,32 @@ export class QueryEditors {
     return entry.session;
   }
 
+  /**
+   * A session that opened while its connection was removed or edited (or its module switched off) is for a connection that
+   * is not there as it was: it is closed and the statement does not run on it (#418).
+   */
+  private async refuseStale(entry: Entry, opened: string): Promise<void> {
+    const now = this.deps.profiles.get(entry.connectionId);
+    if ([...this.entries.values()].includes(entry) && now !== undefined && signatureOf(now) === opened)
+      return;
+    const { session } = entry;
+    entry.session = undefined;
+    unclaim(entry);
+    await session?.close();
+    throw new AantjeError(
+      'QUERY_FAILED',
+      'The connection of this document was changed or removed while its session opened, so the statement did not run. Run it again.',
+    );
+  }
+
+  /** Closes the session of a document that stays bound; the next run opens a new one. */
+  private async close(key: string, entry: Entry): Promise<void> {
+    await this.closeSession(entry);
+    this.fire({ key, association: false });
+  }
+
   private async closeSession(entry: Entry): Promise<void> {
+    entry.outdated = false;
     entry.run?.abort();
     entry.quiet?.control.abort();
     // A closed session takes its settings with it; only the temporary files are left to delete.
@@ -696,14 +749,18 @@ export class QueryEditors {
     const { session } = entry;
     if (!session) return;
     entry.session = undefined;
+    unclaim(entry);
     entry.writesConfirmed.value = false;
     const open = session.inTransaction !== 'none';
     await session.close();
-    if (open) this.deps.ui.info(`Rolled back the open transaction of ${entry.name}`);
+    // The engine's own error is in the results; the user decides whether to run the statement again.
+    if (session.invalidated) this.deps.ui.info(endedNotice(entry.name, open));
+    else if (open) this.deps.ui.info(`Rolled back the open transaction of ${entry.name}`);
     if (entry.reconnect) {
       entry.reconnect = false;
       // A removed connection has no explorer node left to connect.
-      if (this.deps.profiles.get(entry.connectionId)) this.deps.explorer.connect(entry.connectionId);
+      if (this.deps.profiles.get(entry.connectionId)?.kind !== undefined)
+        this.deps.explorer.connect(entry.connectionId);
     }
   }
 
@@ -714,7 +771,7 @@ export class QueryEditors {
 
 interface RunInSession {
   readonly entry: Entry;
-  readonly profile: ConnectionProfile;
+  readonly profile: EditorConnection;
   readonly script: RunScript;
   readonly around: RunAround | undefined;
   readonly run: RunTracker;
@@ -746,17 +803,7 @@ function quietRun(session: SqlSession, parameters?: RunParameters): QuietRun {
   };
 }
 
-function modeOf(entry: Entry, profile: ConnectionProfile): SessionMode {
-  if (!hasReadOnlySessions(profile)) return 'read-write';
+function modeOf(entry: Entry, profile: EditorConnection): SessionMode {
+  if (profile.kind === 'module' || !hasReadOnlySessions(profile)) return 'read-write';
   return entry.override ?? (profile.readOnly ? 'read-only' : 'read-write');
-}
-
-// The read-only mode exists to avoid the lock of a DuckDB file; a Quack server has none and enforces its own rights.
-function hasReadOnlySessions(profile: ConnectionProfile): boolean {
-  return profile.kind !== 'quack';
-}
-
-/** Whether the session locks the catalog file so that no one else, the explorer included, can read it. */
-export function holdsFileExclusively(profile: ConnectionProfile, mode: SessionMode): boolean {
-  return profile.kind === 'duckdb' && mode === 'read-write';
 }

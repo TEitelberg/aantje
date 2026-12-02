@@ -36,10 +36,12 @@ export function extensionFailure(
     readonly table?: { readonly schema: string; readonly table: string };
     readonly connectionId?: string;
   } = {},
+  /** What to do about it; a module that installs its extension only on request says so instead of the download hint. */
+  advice: string = EXTENSION_HINT,
 ): AantjeError {
   return new AantjeError(
     'CONNECTION_FAILED',
-    `${subject} could not be installed or loaded (${line}). ${EXTENSION_HINT}`,
+    `${subject} could not be installed or loaded (${line}). ${advice}`,
     { cause: new Error(line), ...where },
   );
 }

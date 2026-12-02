@@ -81,7 +81,7 @@ export function statementSpans<T extends { readonly type: string }>(
   return spans;
 }
 
-/** What Run Query runs: the selection unless it is blank, else the whole document. */
+/** What Execute Query on DuckLake runs: the selection unless it is blank, else the whole document. */
 export function scriptToRun(
   text: string,
   selection: { readonly start: number; readonly end: number },
@@ -109,7 +109,11 @@ export function statementSpanAt<T extends { readonly type: string; readonly star
   return spans.findLast(({ tokens: [first] }) => first.start <= offset) ?? spans[0];
 }
 
-/** Splits a script into statements at terminators; comments and empty statements are dropped. */
+/**
+ * Splits a script into statements at terminators. Empty statements and the comments before a statement and after a
+ * terminator are dropped; a comment after the last token of a statement, before its terminator or the end of the script,
+ * stays in `sql`.
+ */
 export function splitScript(script: string, tokens: readonly Token[]): ScriptStatement[] {
   const unitOf = utf16Offsets(script);
   return statementSpans(tokens).map(({ tokens: [first, ...rest], terminator }) => {

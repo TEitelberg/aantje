@@ -221,38 +221,65 @@ type Details =
 interface ParsedEntry {
   readonly profile?: ConnectionProfile;
   readonly problem?: string;
+  /** The name key under which the id of the profile was derived, so the store remembers it; absent for an explicit id. */
+  readonly derivedFor?: string;
+}
+
+/**
+ * The ids that entries without an `id` were given, by `nameKey`. An id in it is reserved for that name: no other entry
+ * gets it, even when the entry of that name is gone from the setting, because what it left in the secret storage is
+ * still under that id. The store keeps this map in the state of the extension and passes it to every parse.
+ */
+export type RememberedIds = ReadonlyMap<string, string>;
+
+/** The identity of an entry without `id`: its name, which is unique ignoring case and surrounding spaces. */
+function nameKey(name: string): string {
+  return name.trim().toLowerCase();
 }
 
 /**
  * Tolerantly reads the raw setting: unusable entries are skipped into `problems`; `port` defaults to 5432 (9494 for
  * Quack), `ssl` per `defaultSsl`.
  */
-export function parseProfiles(raw: unknown): { profiles: ConnectionProfile[]; problems: string[] } {
+export function parseProfiles(
+  raw: unknown,
+  remembered: RememberedIds = new Map(),
+): { profiles: ConnectionProfile[]; problems: string[]; derived: Map<string, string> } {
   if (raw === undefined || raw === null) {
-    return { profiles: [], problems: [] };
+    return { profiles: [], problems: [], derived: new Map() };
   }
   if (!Array.isArray(raw)) {
-    return { profiles: [], problems: ['aantje.connections must be an array.'] };
+    return { profiles: [], problems: ['aantje.connections must be an array.'], derived: new Map() };
   }
-  const entries = parseEntries(raw);
+  const entries = parseEntries(raw, remembered);
   return {
     profiles: entries.flatMap(({ profile }) => (profile ? [profile] : [])),
     problems: entries.flatMap(({ problem }, index) =>
       problem === undefined ? [] : [`aantje.connections[${index}]: ${problem}`],
     ),
+    derived: new Map(
+      entries.flatMap(({ profile, derivedFor }) => (profile && derivedFor ? [[derivedFor, profile.id]] : [])),
+    ),
   };
 }
 
-/** Like `parseProfiles`, but index-aligned with `raw`, so the store finds a profile's raw entry. */
-export function parseEntries(raw: readonly unknown[]): ParsedEntry[] {
-  // Explicit ids win over derived ones, wherever the entry stands, even an unusable one.
-  const reserved = explicitIds(raw);
+/**
+ * Like `parseProfiles`, but index-aligned with `raw`, so the store finds a profile's raw entry. `derivedFor` of an entry
+ * names the id it was given without writing one, to be remembered.
+ */
+export function parseEntries(raw: readonly unknown[], remembered: RememberedIds): ParsedEntry[] {
+  // Explicit ids win over derived ones, wherever the entry stands, even an unusable one. An id remembered for a name is
+  // taken for every other name, also while its entry is absent.
+  const explicit = explicitIds(raw);
+  const taken = new Set([...explicit, ...remembered.values()]);
   const accepted: ConnectionProfile[] = [];
   return raw.map((entry) => {
     try {
-      const profile = parseEntry(entry, reserved, accepted);
+      const profile = parseEntry(entry, { explicit, taken, remembered }, accepted);
       accepted.push(profile);
-      return { profile };
+      return isObject(entry) && entry.id === undefined
+        ? { profile, derivedFor: nameKey(profile.name) }
+        : { profile };
     } catch (error) {
       if (!isAantjeError(error)) {
         throw error;
@@ -262,10 +289,19 @@ export function parseEntries(raw: readonly unknown[]): ParsedEntry[] {
   });
 }
 
-/** An id for a new profile: its name slug, unique among the ids the raw setting uses. */
-export function newProfileId(name: string, raw: readonly unknown[]): string {
-  const taken = explicitIds(raw);
-  for (const { profile } of parseEntries(raw)) {
+/**
+ * An id for a new profile: its name slug, unique among the ids the raw setting uses and the ids remembered for any name,
+ * that of the new name included: a connection made new does not take over what an earlier one left under its id. `reserved`
+ * are ids that something outside the setting still names (the entries of an optional module).
+ */
+export function newProfileId(
+  name: string,
+  raw: readonly unknown[],
+  remembered: RememberedIds,
+  reserved: readonly string[] = [],
+): string {
+  const taken = new Set([...explicitIds(raw), ...remembered.values(), ...reserved]);
+  for (const { profile } of parseEntries(raw, remembered)) {
     if (profile) {
       taken.add(profile.id);
     }
@@ -279,8 +315,7 @@ export function isNameTaken(
   profiles: readonly ConnectionProfile[],
   exceptId?: string,
 ): boolean {
-  const key = (value: string): string => value.trim().toLowerCase();
-  return profiles.some((profile) => profile.id !== exceptId && key(profile.name) === key(name));
+  return profiles.some((profile) => profile.id !== exceptId && nameKey(profile.name) === nameKey(name));
 }
 
 // An explicit field list, not a spread: anything else the object carries at runtime (a password)
@@ -369,15 +404,45 @@ export function validateStorageAccount(value: string): string | undefined {
 /** An optional Entra tenant: empty, or its ID. */
 export const validateTenant = validateTenantId;
 
-export function validatePath(value: string): string | undefined {
-  const path = value.trim();
-  // Windows "Copy as path" wraps the path in quotes, which no file name can contain.
-  return /^(".*"|'.*')$/.test(path) ? 'Remove the quotes around the path.' : validateRequired('Path')(path);
+/** The path of the catalog file of a SQLite or DuckDB profile; `kind` names the file of the example in a message. */
+export function validatePath(kind: FileProfile['kind']): (value: string) => string | undefined {
+  const file = kind === 'sqlite' ? 'lake.sqlite' : 'lake.duckdb';
+  return (value) => {
+    const path = value.trim();
+    // Windows "Copy as path" wraps the path in quotes, which no file name can contain.
+    if (/^(".*"|'.*')$/.test(path)) {
+      return 'Remove the quotes around the path.';
+    }
+    // A trailing separator names a folder. DuckDB would drop it and create a file of that name, with the data path
+    // proposed next to it inside that file (#197).
+    if (/[\\/]$/.test(path)) {
+      return `This is the path of a folder. Give the path of the catalog file in it, such as ${path}${file}.`;
+    }
+    return validateRequired('Path')(path);
+  };
+}
+
+/**
+ * A leading `~` is `home`, the home folder of the user that runs the extension host, as in a shell. DuckDB expands it
+ * and Node.js does not, so a profile in use holds the expanded path; else the wizard checks and creates one place and
+ * DuckDB opens another (#197). The caller passes `home`: this module is part of the webview bundles, which have no
+ * `node:os`.
+ */
+export function expandHome(path: string, home: string): string {
+  return /^~(?=$|[\\/])/.test(path) ? `${home}${path.slice(1)}` : path;
+}
+
+interface IdSources {
+  /** Ids that entries write themselves, usable or not. */
+  readonly explicit: ReadonlySet<string>;
+  /** Everything an id derived for a new name must avoid; it grows with every derived id. */
+  readonly taken: Set<string>;
+  readonly remembered: RememberedIds;
 }
 
 function parseEntry(
   entry: unknown,
-  reserved: Set<string>,
+  ids: IdSources,
   accepted: readonly ConnectionProfile[],
 ): ConnectionProfile {
   if (!isObject(entry)) {
@@ -399,7 +464,7 @@ function parseEntry(
   }
   const readOnly = entry.readOnly === undefined ? {} : { readOnly: parseReadOnly(entry.readOnly) };
   // Derived last: an entry rejected above must not use up a slug.
-  const id = explicitId ?? uniqueId(name, reserved);
+  const id = explicitId ?? derivedId(name, ids, accepted);
   return details.kind === 'quack' ? { id, name, ...details } : { id, name, ...details, ...readOnly };
 }
 
@@ -408,7 +473,7 @@ function parseDetails(entry: Record<string, unknown>): Details {
   if (kind === 'sqlite' || kind === 'duckdb') {
     return {
       kind,
-      path: text(entry, 'path', validatePath),
+      path: text(entry, 'path', validatePath(kind)),
       ...(entry.storage === undefined ? {} : { storage: parseStorage(entry.storage) }),
       ...fileRootsOf(entry),
     };
@@ -563,6 +628,24 @@ function explicitIds(raw: readonly unknown[]): Set<string> {
       isObject(entry) && typeof entry.id === 'string' && entry.id.trim() !== '' ? [entry.id.trim()] : [],
     ),
   );
+}
+
+/**
+ * The id of an entry without `id`: the one remembered for its name, else the slug with the first free suffix (what the
+ * entry would have got on its own). An entry whose remembered id another entry has written is skipped: giving it
+ * another id would lose what is stored under the old one, and sharing the id would hand it to both.
+ */
+function derivedId(name: string, ids: IdSources, accepted: readonly ConnectionProfile[]): string {
+  const kept = ids.remembered.get(nameKey(name));
+  if (kept === undefined) {
+    return uniqueId(name, ids.taken);
+  }
+  if (ids.explicit.has(kept) || accepted.some((profile) => profile.id === kept)) {
+    throw invalid(
+      `The id "${kept}" was given to this entry earlier, and another entry has it now. Write an "id" of its own in this entry; what is stored under "${kept}" stays with the other entry.`,
+    );
+  }
+  return kept;
 }
 
 function uniqueId(name: string, taken: Set<string>): string {

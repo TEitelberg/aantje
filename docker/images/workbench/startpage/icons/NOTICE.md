@@ -19,6 +19,7 @@ does not grant trademark rights.
 | `postgresql.png` | PostgreSQL | 50279 B | <https://www.postgresql.org/media/img/about/press/elephant.png>, one of the two forms of the Elephant Logo (Slonik) shown in the Trademark Policy <https://www.postgresql.org/about/policies/trademarks/> | Postgres, PostgreSQL and the Elephant Logo (Slonik) are registered trademarks of the PostgreSQL Community Association of Canada. The policy says the marks "should not be modified in any way" and "should not be presented with other trademarks or logos"; the logo is shown unmodified on this local dashboard next to the logos of the other tools, by the decision of the project owner. No affiliation, endorsement or permission is implied. |
 | `aantje.png` | aantje (own extension) | 38053 B | `media/icon.png` of the aantje repository (the `icon` of its `package.json`; 570 x 570 px), scaled down to 256 x 256 px, otherwise unchanged | Own artwork of the aantje project, same terms as the aantje extension. |
 | `polaris.png` | Polaris (Apache Polaris) | 46546 B | <https://raw.githubusercontent.com/apache/polaris/67d10ae1629927fbac048cd4aa09a5906a1cd5dd/site/static/img/logos/polaris-brandmark.png> (`apache/polaris` @ `67d10ae1629927fbac048cd4aa09a5906a1cd5dd`), the brandmark (600 x 600 px) scaled down to 256 x 256 px, otherwise unchanged | Repository Apache-2.0, which covers the code and grants no trademark rights; Apache Polaris and its logo are marks of the Apache Software Foundation. No separate logo terms found. |
+| `ollama.svg` | Ollama | 6871 B | <https://raw.githubusercontent.com/ollama/ollama/784dd544291825e8f5f064672dc2bd7f4d9345ed/docs/logo.svg> (`ollama/ollama` @ `784dd544291825e8f5f064672dc2bd7f4d9345ed`, retrieved on 2026-11-25) | Repository MIT, which covers the code and grants no trademark rights; no separate logo terms found. Black-only mark: shown on a light box. Unmodified. |
 
 SHA-256 of the stored files:
 
@@ -28,6 +29,7 @@ SHA-256 of the stored files:
 0702063364e73ffa83bfa99869c63ebaa5e49ee0dee23f606e9fdd5e70b15858  rustfs.svg
 f82fb9733e2c81fa2542dfb2fcf18824220f23497d02f4b4f4f7865e305ff9fb  aantje.png
 785991ebb060dad26a3dd43cc0fdcc8147dd2816143c2a232fb2ddf481c5eb5e  polaris.png
+cfcdccd391bdff7c16b55eb9f6e13aa8b8bfe9f6e4a75a3a39783a6a1601c45f  ollama.svg
 05f47fb3ffb7323bdbf6b397330229a7f32a3a1f2d17365e748f8777a82dd6c0  mcp.svg
 ff92fb5d12a7fa6b23c2eb403d2edf4fbc58ced802021e1f02c3583cb70957be  postgresql.png
 ```

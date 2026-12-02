@@ -34,8 +34,8 @@ export interface McpLog {
 export interface McpServerOptions {
   readonly name: string;
   readonly version: string;
-  /** What the server tells the assistant with the answer to `initialize`. */
-  readonly instructions?: string;
+  /** What the server tells the assistant with the answer to `initialize`; asked for each new session. */
+  readonly instructions?: () => string;
   /** Registers the tools, prompts and resources on the server of a new session. */
   readonly register: (server: McpServer) => void;
   readonly log: McpLog;
@@ -133,7 +133,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<Running
   async function newSession(): Promise<Session> {
     const server = new McpServer(
       { name: options.name, version: options.version },
-      options.instructions === undefined ? {} : { instructions: options.instructions },
+      options.instructions === undefined ? {} : { instructions: options.instructions() },
     );
     options.register(server);
     const transport = new StreamableHTTPServerTransport({

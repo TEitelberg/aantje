@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
-// Browser side of the Dependencies report: state and events; the DOM is built in render.ts and lineage-render.ts.
+// Browser side of the Dependencies report: state and events; the DOM is built in render.ts and lineage-render.ts, the
+// graphs are drawn by graph-pane.ts and what stands out in them is decided in highlight.ts.
 import { cardGrid, pageHeader, tabBar, toolbar } from '../shell/blocks';
 import { el } from '../shell/dom';
 import { pagedTable } from '../shell/paged-table';
@@ -10,11 +11,13 @@ import { scopeSchema } from '../shell/scope';
 import { readTheme, severityColor } from '../shell/theme';
 import type { DependenciesRequest } from './actions';
 import { graphPane } from './graph-pane';
-import type { GraphPane } from './graph-pane';
+import type { GraphPane, GraphView } from './graph-pane';
+import { clicked } from './highlight';
+import type { Subject } from './highlight';
 import { lineageChildren } from './lineage-render';
 import { lineageName } from './lineage-view';
 import type { DependenciesMarkdownView } from './markdown';
-import { DEPENDENCIES_KIND_LABEL, MAX_DEPTH, cards, nameAt } from './model';
+import { DEPENDENCIES_KIND_LABEL, cards, nameAt } from './model';
 import type { DependenciesData } from './model';
 import { isDependenciesMessage } from './protocol';
 import type { DependenciesActionId } from './protocol';
@@ -29,7 +32,7 @@ import {
   reachGroup,
 } from './render';
 import type { Act } from './render';
-import { dependenciesTabs, firstTab, restoreDependenciesChoices, saveChoices } from './state';
+import { dependenciesTabs, restoreDependenciesChoices, saveChoices, startChoices } from './state';
 import type { DependenciesChoices } from './state';
 
 /** The blocks of the page that stay while it shows data: the tabs, the panel of the tab shown, the graph. */
@@ -76,39 +79,53 @@ function headerText(current: DependenciesData): { readonly title: string; readon
   };
 }
 
-/** The icons of a row: Visualize opens the graph on the object, the others ask the extension. */
+/**
+ * The icons of a row: Visualize opens the graph of the objects on the object, or the graph of the columns on the column
+ * of a row of the tab Columns, and frames what stands out for it; the others ask the extension.
+ */
 const actOf = (page: Page): Act => ({
   ask: (action, node) => ask(page, action, node),
   visualize: (node) => {
     change(page, { tab: 'graph', selected: node });
     drawTab(page, { refocus: true, frame: true });
   },
+  visualizeColumn: (column) => {
+    const node = page.data.lineage?.columns[column]?.node;
+    if (node === undefined) return;
+    change(page, { tab: 'columnGraph', selectedColumns: { node, column } });
+    drawTab(page, { refocus: true, frame: true });
+  },
 });
 
-// A click in the graph selects an object, and a click on the selected one takes the selection away; the zoom stays.
-function pick(page: Page, node: number): void {
-  change(page, { selected: page.choices.selected === node ? undefined : node });
-  page.graph.mark(page.choices.selected);
+// What the graph of the tab shown draws and stands out: the choices of the page.
+function viewOf(page: Page): GraphView {
+  const { reach, tab, depth, selected, selectedColumns } = page.choices;
+  return tab === 'columnGraph'
+    ? { reach, mode: 'columns', depth, selected: selectedColumns }
+    : { reach, mode: 'objects', depth, selected: selected === undefined ? undefined : { node: selected } };
 }
 
-// A double click selects the object and frames what is connected to it.
-function frame(page: Page, node: number): void {
-  change(page, { selected: node });
-  page.graph.mark(node, true);
+// The choice that holds the selection of the graph shown: of the objects, or of the columns.
+const selection = (page: Page, subject: Subject | undefined): Partial<DependenciesChoices> =>
+  page.choices.tab === 'columnGraph' ? { selectedColumns: subject } : { selected: subject?.node };
+
+// A click in the graph selects what it hits, and a click on the selection takes it away; the zoom stays.
+function pick(page: Page, subject: Subject): void {
+  change(page, selection(page, clicked(viewOf(page).selected, subject)));
+  page.graph.mark(viewOf(page));
+}
+
+// A double click selects what it hits and frames what stands out for it.
+function frame(page: Page, subject: Subject): void {
+  change(page, selection(page, subject));
+  page.graph.mark(viewOf(page), true);
 }
 
 function drawGraph(page: Page, framed = false): void {
-  const { reach, tab, selected } = page.choices;
-  page.graph.draw(
-    page.data,
-    { reach, mode: tab === 'columnGraph' ? 'columns' : 'objects' },
-    readTheme(),
-    selected,
-    framed,
-  );
+  page.graph.draw(page.data, viewOf(page), readTheme(), framed);
 }
 
-// The table of the lake or a schema: a page at a time, with a filter box; a click on a row opens nothing.
+// The table of the lake or a schema: a page at a time, with a filter box; the name of a row opens its dependencies.
 function lakeTab(page: Page): HTMLElement[] {
   const rows = lakeTableRows(page.data, actOf(page));
   const table = pagedTable<number>({
@@ -119,6 +136,7 @@ function lakeTab(page: Page): HTMLElement[] {
     none: emptyLakeText(page.data),
     text: page.choices.text,
     page: page.choices.page,
+    onOpen: (node) => ask(page, 'showDependencies', node),
     onChange: ({ text, page: shown }) => change(page, { text, page: shown }),
   });
   return rows.length === 0 ? [table.table] : [table.controls, table.table];
@@ -139,16 +157,19 @@ function objectsTab(page: Page): HTMLElement[] {
   return [depth, tables];
 }
 
-// The graph, below what the graph of an object holds; the graph is drawn once the panel is in the page.
+// The graph below its controls, the depth of what stands out and for an object what the graph holds; the graph is drawn
+// once the panel is in the page. The depth is the one of the tab Objects; a new depth keeps the places and the zoom.
 function graphTab(page: Page): HTMLElement[] {
-  if (page.data.target === null) return [page.graph.element];
-  const reach = toolbar(
-    reachGroup(page.choices.reach, (chosen) => {
-      change(page, { reach: chosen });
-      drawGraph(page);
-    }),
-  );
-  return [reach, page.graph.element];
+  const depth = depthPicker(page.choices.depth, (chosen) => {
+    change(page, { depth: chosen });
+    page.graph.mark(viewOf(page));
+  });
+  if (page.data.target === null) return [toolbar(depth), page.graph.element];
+  const reach = reachGroup(page.choices.reach, (chosen) => {
+    change(page, { reach: chosen });
+    drawGraph(page);
+  });
+  return [toolbar(depth, reach), page.graph.element];
 }
 
 function tabContent(page: Page): HTMLElement[] {
@@ -156,14 +177,14 @@ function tabContent(page: Page): HTMLElement[] {
     case 'list':
       return page.data.target === null ? lakeTab(page) : objectsTab(page);
     case 'columns':
-      return lineageChildren(page.data);
+      return lineageChildren(page.data, actOf(page));
     case 'graph':
     case 'columnGraph':
       return graphTab(page);
   }
 }
 
-/** The tabs and the tab shown; only a graph tab draws its graph. `frame` frames what is connected to the selection. */
+/** The tabs and the tab shown; only a graph tab draws its graph. `frame` frames what stands out for the selection. */
 function drawTab(page: Page, options: { readonly refocus?: boolean; readonly frame?: boolean } = {}): void {
   const bar = tabBar(dependenciesTabs(page.data), page.choices.tab, (id, refocus) => {
     change(page, { tab: id });
@@ -217,24 +238,17 @@ export const dependenciesPage = reportPage<DependenciesData>(
     let shown: Page | undefined;
     const graph = graphPane(
       emptyLakeText,
-      (node) => {
-        if (shown) pick(shown, node);
+      (subject) => {
+        if (shown) pick(shown, subject);
       },
-      (node) => {
-        if (shown) frame(shown, node);
+      (subject) => {
+        if (shown) frame(shown, subject);
       },
     );
     return {
       show(next) {
         const kept = restoreDependenciesChoices(shell.context.state.get(), next);
-        shown = {
-          shell,
-          data: next,
-          tabRow,
-          panel,
-          graph,
-          choices: kept ?? { tab: firstTab(next), reach: 'connected', depth: MAX_DEPTH, text: '' },
-        };
+        shown = { shell, data: next, tabRow, panel, graph, choices: kept ?? startChoices(next) };
         render(shown);
         save(shown);
       },

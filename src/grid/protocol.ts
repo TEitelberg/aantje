@@ -57,6 +57,8 @@ export type WebviewMessage =
   | { readonly type: 'reveal'; readonly index: number }
   /** Results page only: "Open as New Query" of a statement that aantje built. */
   | { readonly type: 'openQuery' }
+  /** Results page only: a button of the optional module (#164); `id` names it, the extension checks it. */
+  | { readonly type: 'resultAction'; readonly id: string }
   /** Results page only: "Open script" of a tip; the indexes name the result set and the tip, never the script. */
   | { readonly type: 'openTipScript'; readonly set: number; readonly tip: number }
   /** Results page only: the chart that was chosen, which the extension keeps for the editor. */
@@ -126,9 +128,27 @@ export type GridRequest =
   | { readonly type: 'menuCopy'; readonly what: MenuCopy; readonly set?: number }
   | { readonly type: 'exportAs'; readonly format: RowsFormat; readonly set?: number };
 
+/** The header above a grid of changes (#161): the title, as a report names itself, and one line below it. */
+export interface GridHeading {
+  readonly title: string;
+  readonly subtitle: string;
+}
+
+export const isGridHeading = isShape({ title: isString, subtitle: isString }) as (
+  value: unknown,
+) => value is GridHeading;
+
 export type ExtensionMessage =
-  /** `summary`: the grid has statistics of the columns, which the extension computes. */
-  | { readonly type: 'data'; readonly data: GridData; readonly summary?: true }
+  /**
+   * `summary`: the grid has statistics of the columns, which the extension computes. `heading`: the logo of aantje
+   * and this title go above the grid.
+   */
+  | {
+      readonly type: 'data';
+      readonly data: GridData;
+      readonly summary?: true;
+      readonly heading?: GridHeading;
+    }
   | { readonly type: 'settings'; readonly settings: PageSettings }
   /** The statistics of the columns of the table of a preview. */
   | { readonly type: 'summary'; readonly state: SummaryState }
@@ -248,6 +268,7 @@ const PAGE_MESSAGES: Readonly<Record<WebviewMessage['type'], (value: Record<stri
   },
   reveal: (value) => isCount(own(value, 'index')),
   openQuery: always,
+  resultAction: (value) => isString(own(value, 'id')),
   openTipScript: (value) => isCount(own(value, 'set')) && isCount(own(value, 'tip')),
   chart: (value) => isChartMemory(own(value, 'memory')),
   aggregate: (value) => isCount(own(value, 'set')) && isChartChoice(own(value, 'choice')),
@@ -297,7 +318,12 @@ const isSqlEvent = (value: unknown): value is SqlEvent => {
   const event = value as Record<string, unknown>;
   switch (own(event, 'kind')) {
     case 'start':
-      return isShape({ statementType: isString, sql: isString, offset: isCount })(event);
+      return isShape({
+        statementType: isString,
+        sql: isString,
+        offset: isCount,
+        calls: isOptional(isArrayOf(isString)),
+      })(event);
     case 'resultSet':
       return hasRows(event) && isShape({ truncated: isBoolean, elapsedMs: isFiniteNumber })(event);
     case 'message':
@@ -330,6 +356,7 @@ const isStatement = isShape({
   summary: isString,
   elapsedMs: isOptional(isFiniteNumber),
   error: isOptional(isError),
+  calls: isOptional(isArrayOf(isString)),
 });
 
 const isResultSet: Test = (value) =>
@@ -422,6 +449,8 @@ const isCover: Test = (value) => {
       return isShape({ rows: isCount, snapshot: isOptional(isCount), sample: isOptional(isCount) })(value);
     case 'loaded':
       return isShape({ rows: isCount, reason: isOneOf('writes', 'cancelled') })(value);
+    case 'changes':
+      return isShape({ rows: isCount })(value);
     default:
       return false;
   }

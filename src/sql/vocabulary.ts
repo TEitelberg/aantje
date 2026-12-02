@@ -96,8 +96,27 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
 const optional = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined);
 const texts = (value: unknown): string[] => (Array.isArray(value) ? value.map(text) : []);
 
-/** Reads keywords, functions (grouped by name with overloads), types and settings; descriptions and examples are kept once per name. */
-export async function loadVocabulary(connection: Duckdb.DuckDBConnection): Promise<Vocabulary> {
+/** The columns of `duckdb_functions()` that the vocabulary reads, in the order of its rows. */
+export const FUNCTION_COLUMNS =
+  'function_name, function_type, description, examples, return_type, parameters, parameter_types, varargs';
+
+/**
+ * The functions of an extension that the service does not load itself, read in a DuckDB that has it (#151):
+ * rows of `FUNCTION_COLUMNS`, and the number of positional parameters of its table functions that also take named ones.
+ */
+export interface MoreFunctions {
+  readonly rows: readonly (readonly unknown[])[];
+  readonly positional: Readonly<Record<string, number>>;
+}
+
+/**
+ * Reads keywords, functions (grouped by name with overloads), types and settings; descriptions and examples are kept
+ * once per name. `more` adds the functions of an extension.
+ */
+export async function loadVocabulary(
+  connection: Duckdb.DuckDBConnection,
+  more?: MoreFunctions,
+): Promise<Vocabulary> {
   const read = async (sql: string): Promise<unknown[][]> =>
     (await connection.runAndReadAll(sql)).getRowsJson();
 
@@ -118,19 +137,23 @@ export async function loadVocabulary(connection: Duckdb.DuckDBConnection): Promi
     }),
   );
   const rows = await read(
-    `SELECT function_name, function_type, description, examples, return_type, parameters, parameter_types, varargs
+    `SELECT ${FUNCTION_COLUMNS}
      FROM duckdb_functions()
      WHERE function_type <> 'pragma' AND regexp_matches(function_name, '^[a-zA-Z][a-zA-Z0-9_]*$')
      ORDER BY function_name, function_type, len(parameters)`,
   );
 
   const builders = new Map<string, Builder>();
-  for (const [name, type, description, examples, returns, parameters, parameterTypes, varargs] of rows) {
+  for (const [name, type, description, examples, returns, parameters, parameterTypes, varargs] of [
+    ...rows,
+    ...(more?.rows ?? []),
+  ]) {
     const key = text(name).toLowerCase();
     const kind = KINDS[text(type)] ?? 'scalar';
     const typesOf = texts(parameterTypes);
     // DuckDB lists the named parameters of a table function after the positional ones without marking them.
-    const positional = kind === 'table' ? (POSITIONAL_PARAMETERS[key] ?? Infinity) : Infinity;
+    const positional =
+      kind === 'table' ? (POSITIONAL_PARAMETERS[key] ?? more?.positional[key] ?? Infinity) : Infinity;
     const overload: Overload = {
       parameters: texts(parameters).map((parameter, index): Parameter => {
         const declared = typesOf[index];

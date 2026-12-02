@@ -20,12 +20,12 @@ export function reopenedIds(before: OpeningSignatures, profiles: readonly Connec
   );
 }
 
-/** The warning for skipped `aantje.connections` entries; undefined when none. */
-export function invalidEntriesText(count: number): string | undefined {
+/** The warning for skipped entries of a list setting; undefined when none. */
+export function invalidEntriesText(setting: string, count: number): string | undefined {
   if (count === 0) {
     return undefined;
   }
   return count === 1
-    ? 'An entry of "aantje.connections" is invalid and was skipped. See the "aantje" output channel.'
-    : `${count} entries of "aantje.connections" are invalid and were skipped. See the "aantje" output channel.`;
+    ? `An entry of "${setting}" is invalid and was skipped. See the "aantje" output channel.`
+    : `${count} entries of "${setting}" are invalid and were skipped. See the "aantje" output channel.`;
 }

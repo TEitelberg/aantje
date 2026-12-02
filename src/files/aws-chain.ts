@@ -1,3 +1,4 @@
+import { STOP_EXTENSIONS } from '../data/attach';
 import { loadEngine } from '../duckdb/engine';
 import { scrubbed } from '../duckdb/messages';
 import { AantjeError } from '../errors';
@@ -28,6 +29,14 @@ export function keysOfSecret(text: string): { keys: S3Keys; region?: string } | 
 }
 
 /**
+ * What the engine runs: the explicit `LOAD`s, then the switches that stop it from installing or loading an extension by
+ * itself, then the secret statement (#366). Nothing in this engine needs an extension by autoload.
+ */
+export function chainStatements(storage: ResolvedStorage, secret: string): string[] {
+  return [...storageExtensions(storage), ...STOP_EXTENSIONS, secret];
+}
+
+/**
  * Lets the engine resolve the credential chain of the storage and returns the keys; undefined when the chain gave
  * none (a public bucket is then listed unsigned). `register` receives every value for the masking of the log.
  */
@@ -46,7 +55,7 @@ export async function resolveChainKeys(
   });
   const connection = await instance.connect();
   try {
-    for (const sql of [...storageExtensions(storage), statement]) {
+    for (const sql of chainStatements(storage, statement)) {
       await connection.run(sql);
     }
     const reader = await connection.runAndReadAll(

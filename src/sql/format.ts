@@ -19,7 +19,8 @@ export function keywordCaseOf(value: unknown): KeywordCase {
 
 // The placeholders of the parameters (`parameters.ts`) as parameters of sql-formatter, which keeps each as written:
 // `$name{default}` (a quoted text in it may hold a brace), `$name` (not the `$tag$` of a dollar-quoted string) and
-// `{{name}}`. Its DuckDB dialect knows no `$name` at all.
+// `{{name}}`. Since 15.10 its DuckDB dialect reads `$name` as a named parameter of its own, before the custom ones, and
+// would split `$name{default}`: `named: []` leaves `$name` to the patterns here. `$1` stays its numbered parameter.
 const PLACEHOLDERS = [
   String.raw`\$[A-Za-z_]\w*\{(?:'(?:[^'\r\n]|'')*'|"(?:[^"\r\n]|"")*"|[^{}'"\r\n;]|\{[^{}\r\n;]*\})*\}`,
   String.raw`\$[A-Za-z_]\w*(?![\p{L}\p{N}_$])`,
@@ -39,7 +40,7 @@ export function formatSql(
         useTabs: options.useTabs,
         keywordCase: options.keywordCase,
         linesBetweenQueries: 1,
-        paramTypes: { custom: PLACEHOLDERS },
+        paramTypes: { named: [], custom: PLACEHOLDERS },
       }),
     };
   } catch (error) {

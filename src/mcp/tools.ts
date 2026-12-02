@@ -13,6 +13,7 @@ import { registerExecuteTools } from './execute-tools';
 import type { ExecuteToolsEnv } from './execute-tools';
 import { registerIcebergTools } from './iceberg';
 import type { IcebergToolsEnv } from './iceberg';
+import { optionalMcp } from '../optional/mcp';
 import { describeObject, DESCRIPTION, listObjects, OBJECT_KINDS, OBJECTS } from './objects';
 import { registerNotes, registerPrompts } from './prompts';
 import { ADVICE, maintenanceAdvice, STATISTICS, tableStatistics } from './reports';
@@ -33,7 +34,11 @@ const CONNECTIONS = z.object({
   connections: z.array(
     z.object({
       name: z.string(),
-      kind: z.enum(['postgres', 'sqlite', 'duckdb', 'quack']),
+      kind: z
+        .string()
+        .describe(
+          'postgres, sqlite, duckdb or quack for a DuckLake; the name of the module for a connection of a module.',
+        ),
       connected: z.boolean(),
     }),
   ),
@@ -55,11 +60,19 @@ export function registerCatalogTools(server: McpServer, env: McpCatalogEnv): voi
     },
     () =>
       answer(env, { tool: 'list_connections' }, () => ({
-        connections: env.profiles().map((profile) => ({
-          name: profile.name,
-          kind: profile.kind,
-          connected: env.catalog(profile.id) !== undefined,
-        })),
+        connections: [
+          ...env.profiles().map((profile) => ({
+            name: profile.name,
+            kind: profile.kind,
+            connected: env.catalog(profile.id) !== undefined,
+          })),
+          // A connection of a module has no lake to connect: its tools open its session when they need it.
+          ...(env.modules?.() ?? []).map((connection) => ({
+            name: connection.name,
+            kind: connection.module,
+            connected: true,
+          })),
+        ],
       })),
   );
 
@@ -146,6 +159,13 @@ export function registerCatalogTools(server: McpServer, env: McpCatalogEnv): voi
 
   if (env.execute) registerExecuteTools(server, { ...env, ...env.execute });
   if (env.iceberg) registerIcebergTools(server, { ...env, ...env.iceberg });
+  // The tools of the optional modules; none in a build without one. They are registered when a session starts: a module
+  // that fails there loses its tools, not the session.
+  try {
+    optionalMcp.register(server, env);
+  } catch (error) {
+    env.log.error('MCP: an optional module could not register its tools.', error);
+  }
   registerPrompts(server);
   registerNotes(server);
 }

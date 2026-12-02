@@ -22,6 +22,29 @@ interface LakeText {
   readonly example: string;
 }
 
+/**
+ * The global DuckLake functions that read. Any other `ducklake_` function can change the lake or delete files
+ * (`ducklake_cleanup_old_files` does, even on a read-only attach), and a lock of the configuration does not stop that:
+ * neither a statement of the MCP tools nor a view may call one.
+ */
+export const READ_ONLY_FUNCTIONS: ReadonlySet<string> = new Set([
+  'ducklake_snapshots',
+  'ducklake_current_snapshot',
+  'ducklake_last_committed_snapshot',
+  'ducklake_options',
+  'ducklake_settings',
+  'ducklake_table_info',
+  'ducklake_list_files',
+  'ducklake_table_insertions',
+  'ducklake_table_deletions',
+  'ducklake_table_changes',
+  'ducklake_scan',
+]);
+
+/** Whether the global function of DuckLake may change the lake or delete files: a `ducklake_` one that does not read. */
+export const changesLake = (name: string): boolean =>
+  name.startsWith('ducklake_') && !READ_ONLY_FUNCTIONS.has(name);
+
 const SNAPSHOT_RANGE = 'between two snapshots (ids or times, both included)';
 
 /** By the name without `ducklake_`. */
@@ -121,8 +144,16 @@ const TEXTS: Readonly<Record<string, LakeText>> = {
   },
 };
 
-/** Generated functions that are not offered: `ducklake_scan` refuses a direct call, `ducklake_commit` takes no lake. */
-export const INTERNAL_FUNCTIONS: ReadonlySet<string> = new Set(['ducklake_commit', 'ducklake_scan']);
+/**
+ * Generated functions that are not offered: `ducklake_scan` refuses a direct call, `ducklake_commit` takes no lake, and
+ * `ducklake_unreadable_macro_default` (DuckDB 2.0.1) only stands in for a macro default that DuckLake 1.0 stored in a
+ * form that cannot be read back, and fails when it is called.
+ */
+export const INTERNAL_FUNCTIONS: ReadonlySet<string> = new Set([
+  'ducklake_commit',
+  'ducklake_scan',
+  'ducklake_unreadable_macro_default',
+]);
 
 const PREFIX = 'ducklake_';
 

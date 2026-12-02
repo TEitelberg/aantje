@@ -25,6 +25,7 @@ function Assert-VsixContents([string] $Vsix, [string] $Platform) {
         '^extension/(package\.json|readme\.md|changelog\.md|LICENSE\.txt|THIRD-PARTY-NOTICES\.md)$'
         '^extension/dist/(extension\.js|sql-wasm\.wasm|grid-client\.js|report-client\.js|plan-client\.js|mcp-bridge\.js|aws-sdk\.js|rds-ca-bundle\.pem)$'
         '^extension/media/(icon\.png|logo\.png|aantje-activity\.svg|aantje-icons\.woff|iceberg\.svg|iceberg-row-(green|red|plain)-(light|dark)\.svg)$'
+        '^extension/media/module/[a-z0-9-]+\.svg$'
         '^extension/docs/en/[^/]+\.md$'
         '^extension/node_modules/@duckdb/node-bindings/'
         "^extension/node_modules/$([regex]::Escape($binding))/"

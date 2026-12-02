@@ -58,7 +58,8 @@ function askOne(
       const problem = valueProblem(parameter.type, text);
       box.validationMessage = problem === undefined ? undefined : `Give ${problem}.`;
     };
-    check(value);
+    // An empty box is not an error yet: the message shows when the user types, or presses Enter on it.
+    if (value !== '') check(value);
     let answer: string | typeof BACK | undefined;
     box.onDidChangeValue(check);
     box.onDidTriggerButton(() => {
@@ -66,7 +67,10 @@ function askOne(
       box.hide();
     });
     box.onDidAccept(() => {
-      if (valueProblem(parameter.type, box.value) !== undefined) return;
+      if (valueProblem(parameter.type, box.value) !== undefined) {
+        check(box.value);
+        return;
+      }
       answer = box.value;
       box.hide();
     });

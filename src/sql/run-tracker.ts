@@ -13,6 +13,9 @@ export class RunTracker {
   failed = false;
   /** A statement that may change the catalog completed outside a transaction, or a COMMIT did. */
   catalogChanged = false;
+  /** A statement that changes a catalog of an optional module ended well (#175): its levels are read again, not the lake's. */
+  moduleChanged = false;
+  private changingModule = false;
   // The statement that started last may change the catalog.
   private changing = false;
 
@@ -46,7 +49,10 @@ export class RunTracker {
   statementEvent(event: SqlEvent): void {
     if (event.kind === 'start') {
       this.changing = event.changesCatalog;
+      this.changingModule = event.changesModule === true;
     } else if (event.kind !== 'error') {
+      if (this.changingModule) this.moduleChanged = true;
+      this.changingModule = false;
       // Inside a transaction the change becomes visible at COMMIT, which counts as a change itself.
       if (this.changing && this.session?.inTransaction === 'none') this.catalogChanged = true;
       this.changing = false;

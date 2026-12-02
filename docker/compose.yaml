@@ -4,7 +4,7 @@
 # written here mirror .env.example, so the stack also starts without a .env file.
 #
 # Start order: postgres (healthy) -> postgres-init (completed); rustfs (healthy) -> rustfs-init (completed);
-#   both -> gitea (healthy) -> gitea-init (completed); duckdb (healthy); all -> workbench
+#   both -> gitea (healthy) -> gitea-init (completed); duckdb (healthy); all -> workbench -> ollama (optional, see below)
 #
 # Self-built images (oog/*) are built on first use and never pulled (pull_policy: never): the Docker Hub
 # namespace "oog" is not ours. After changing a Dockerfile, a build argument or a pin run
@@ -53,6 +53,36 @@ x-polaris-db-env: &polaris-db-env
   QUARKUS_DATASOURCE_PASSWORD: &polaris-db-password ${OOG_POLARIS_DB_PASSWORD:-change-me-polaris-db}
   QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://${OOG_PG_HOST:-postgres}:${OOG_PG_PORT:-5432}/${OOG_POLARIS_DB:-polaris}?currentSchema=polaris_schema
   POLARIS_PERSISTENCE_TYPE: relational-jdbc
+
+# Ollama, optional: an embedding service. The profile ollama runs it on the CPU, ollama-gpu on the
+# NVIDIA GPUs of the host (that needs the NVIDIA Container Toolkit); switch one of them on with COMPOSE_PROFILES in .env.
+# Ollama shares the network of the workbench and listens on its loopback only, at http://127.0.0.1:11434: only processes
+# in the workbench reach it, not the rest of the stack and not the host. images/ollama/start.sh pulls the embedding model
+# on the first start.
+x-ollama: &ollama
+  image: ollama/ollama:${OLLAMA_VERSION:-0.40.17}
+  entrypoint: ["/bin/sh", "/start.sh"]
+  # Root, as the image runs it (its models are in /root/.ollama), but without any capability.
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  depends_on:
+    workbench:
+      condition: service_started
+  network_mode: service:workbench
+  environment:
+    OLLAMA_HOST: 127.0.0.1:11434
+    OOG_OLLAMA_EMBED_MODEL: ${OOG_OLLAMA_EMBED_MODEL:-nomic-embed-text}
+  volumes:
+    - ollama-models:/root/.ollama
+    - ./images/ollama/start.sh:/start.sh:ro
+  healthcheck:
+    test: ["CMD", "ollama", "list"]
+    interval: 30s
+    timeout: 5s
+    retries: 5
+    start_period: 60s
+    start_interval: 2s
+  restart: unless-stopped
 
 # Hardening of the services that run as a non-root user. Not applied to postgres and rustfs (their
 # entrypoints chown/gosu and need capabilities) nor to rustfs-perms (chown as root).
@@ -374,7 +404,7 @@ services:
       context: .
       dockerfile: images/quack/Dockerfile
       args:
-        DUCKDB_VERSION: ${DUCKDB_VERSION:-2.0.0}
+        DUCKDB_VERSION: ${DUCKDB_VERSION:-2.0.1}
     image: oog/quack:${OOG_IMAGE_TAG:-0.1.0}
     pull_policy: never
     <<: *hardening
@@ -428,6 +458,8 @@ services:
       # Cloned into /home/coder/workspace/<name> on the first start and opened; user.name/email for git.
       OOG_GITEA_REPO: *workspace-repo
       OOG_GITEA_ADMIN_EMAIL: ${OOG_GITEA_ADMIN_EMAIL:-admin@oog.local}
+      # The optional services that run: with the profile ollama or ollama-gpu the start page shows Ollama.
+      OOG_COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
     ports:
       - "127.0.0.1:${WORKBENCH_PORT-8443}:8080"
     volumes:
@@ -439,6 +471,22 @@ services:
       - quack-certs:/etc/oog/quack:ro
     networks: [oog]
     restart: unless-stopped
+
+  # Optional (see x-ollama above): one of the two, never both, as they share the address of the workbench.
+  ollama:
+    <<: *ollama
+    profiles: [ollama]
+
+  ollama-gpu:
+    <<: *ollama
+    profiles: [ollama-gpu]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
 
 # Resource names carry the project name (default "oog": network oog, volumes oog-rustfs-data, ...),
 # so a second project (docker compose -p <name> ...) never shares them with the real stack.
@@ -461,3 +509,5 @@ volumes:
     name: ${COMPOSE_PROJECT_NAME:-oog}-quack-data
   quack-certs:
     name: ${COMPOSE_PROJECT_NAME:-oog}-quack-certs
+  ollama-models:
+    name: ${COMPOSE_PROJECT_NAME:-oog}-ollama-models

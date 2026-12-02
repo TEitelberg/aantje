@@ -31,7 +31,8 @@ const MAX_TIMEOUT_SECONDS = 86_400;
  * missing or invalid value gets the default (it would break every query), a huge one the maximum.
  */
 export function timeoutMsOf(seconds: unknown): number {
-  const valid = typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0;
+  // A number too big for a number (`1e400` reads as Infinity) is a value above the cap, not an invalid one (#392).
+  const valid = typeof seconds === 'number' && !Number.isNaN(seconds) && seconds > 0;
   return Math.min(valid ? seconds : DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS) * 1000;
 }
 

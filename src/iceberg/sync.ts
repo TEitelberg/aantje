@@ -10,10 +10,17 @@ import type { DataAccess, TableRef } from '../data/types';
 import { loadEngine } from '../duckdb/engine';
 import { extensionFailure, scrubbed } from '../duckdb/messages';
 import { AantjeError } from '../errors';
-import { createNamespaces, icebergSnapshotOf, icebergTable, originProperties, quoted } from './copy';
+import {
+  createNamespaces,
+  icebergStateOf,
+  icebergTable,
+  originProperties,
+  quoted,
+  stateFields,
+} from './copy';
 import type { IcebergName } from './copy';
 import { extraCastsOf, selectList } from './mapping';
-import { leftoverCleanup, tokenRenewal } from './renew';
+import { leftoverCleanup, lostCleanup, tokenRenewal } from './renew';
 import { ICEBERG, icebergSetup } from './statements';
 import type { SyncStep } from './sync-plan';
 import type { IcebergTarget } from './target';
@@ -50,6 +57,8 @@ export interface TableSync {
   /** The rows written: appended, or all rows of a replaced or new table. */
   readonly rows?: number;
   readonly icebergSnapshot?: string;
+  /** The metadata file that the write left, for the conversion of a Fabric lakehouse. */
+  readonly icebergMetadata?: string;
   readonly converted?: readonly string[];
   readonly error?: string;
 }
@@ -101,6 +110,7 @@ export async function syncToIceberg(request: SyncRequest, signal?: AbortSignal):
         hidden,
       );
       const leftover = leftoverCleanup(target, token, request.stepDone);
+      const lost = lostCleanup(target, token, request.stepDone);
       // A table written new may go to a namespace that is gone from the catalog: it is created first, and told.
       await createNamespaces(
         (sql) => connection.run(sql),
@@ -138,7 +148,9 @@ export async function syncToIceberg(request: SyncRequest, signal?: AbortSignal):
             await connection.run(
               `CREATE SCHEMA IF NOT EXISTS ${ICEBERG}.${quoteIdentifier(icebergNameOfRecord(step).namespace)}`,
             );
-            await connection.run(`DROP TABLE IF EXISTS ${destination}`);
+            // A table whose data is gone is dropped through the catalog: DuckDB fails to load it, even to drop it.
+            if (!(await lost(icebergNameOfRecord(step))))
+              await connection.run(`DROP TABLE IF EXISTS ${destination}`);
             // An empty table that a failed write left (DuckDB does not list it) would refuse the create.
             await leftover(icebergNameOfRecord(step));
           }
@@ -163,7 +175,7 @@ export async function syncToIceberg(request: SyncRequest, signal?: AbortSignal):
               status: 'synced',
               rows: written,
               ...(converted.length === 0 ? {} : { converted }),
-              icebergSnapshot: await icebergSnapshotOf(rows, destination),
+              ...stateFields(await icebergStateOf(rows, destination)),
             };
           } catch (failure) {
             await connection.run('ROLLBACK').catch(() => undefined);

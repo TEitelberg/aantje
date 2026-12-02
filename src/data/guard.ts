@@ -1,9 +1,9 @@
 import { AantjeError } from '../errors';
 import type { StorageConfig } from '../storage/config';
-import { LAKE, newestSnapshotQuery } from './attach';
+import { LAKE } from './attach';
 import { foreignOrigins, listOrigins, storedDataPath } from './guard/file-origins';
 import { sameIdentifier } from '../catalog/ddl';
-import { relationsQuery, tablesQuery } from './guard/queries';
+import { catalogKeepsSnapshot, relationsQuery, tablesQuery, transactionSnapshot } from './guard/queries';
 import type { Rows } from './guard/queries';
 import { closureOf, maintenanceFunctions } from './guard/view-closure';
 import type { TableRef } from './types';
@@ -26,11 +26,8 @@ async function assertViewIsReadOnly(
   at: string,
   storage: StorageConfig | undefined,
 ): Promise<void> {
-  const { problem, relations } = await closureOf(
-    rows,
-    at,
-    { schema: table.schema, name: table.table },
-    await maintenanceFunctions(rows),
+  const { problem, relations } = await closureOf(rows, at, { schema: table.schema, name: table.table }, () =>
+    maintenanceFunctions(rows),
   );
   if (problem) {
     const { definition, reason } = problem;
@@ -117,7 +114,9 @@ export interface GuardOptions {
  * is read, not the tree node); a trusted view must still not call DuckLake maintenance functions, and the lake tables
  * it reads must keep their files at home; a table's files must not lie on a catalog-chosen server; and the name must
  * mean one relation. Run it as the first statements of the transaction that also reads, so that both see the same
- * snapshot (`withLake` in `engine.ts`).
+ * snapshot (`withLake` in `engine.ts`). Its last read, as the one of the MCP tools, proves that the catalog tables
+ * still hold the snapshot that the engine binds: where an expiry deleted its rows between the reads, the guard could not
+ * judge the relation, and nothing is read.
  */
 export async function guardRelation(
   connection: { runAndReadAll(sql: string): Promise<{ getRowsJson(): unknown[][] }> },
@@ -131,8 +130,26 @@ export async function guardRelation(
   // a table renamed or dropped later still resolves, so the relation is judged at `to` and the files come from the
   // whole range.
   const { alias } = options;
-  const newest = Number((await rows(newestSnapshotQuery(alias)))[0]?.[0] ?? 0);
-  const at = String(options.range?.to ?? snapshot ?? newest);
+  const pinned = String(Number((await rows(`SELECT ${transactionSnapshot(alias)}`))[0]?.[0]));
+  const at = String(options.range?.to ?? snapshot ?? pinned);
+  await judgeRelation(rows, table, snapshot, at, options);
+  if (!(await catalogKeepsSnapshot(rows, pinned, alias))) {
+    throw new AantjeError(
+      'QUERY_FAILED',
+      `"${table.schema}.${table.table}" is not read: the catalog changed while it was checked, so the check does not say what would be read. Nothing was read. Try again.`,
+      { table, cause: new Error('snapshots expired while the relation was checked') },
+    );
+  }
+}
+
+async function judgeRelation(
+  rows: Rows,
+  table: TableRef,
+  snapshot: number | undefined,
+  at: string,
+  options: GuardOptions,
+): Promise<void> {
+  const { alias } = options;
   const found = (await rows(relationsQuery(table, at, alias))).map(([kind]) => String(kind));
   if (found.length > 1) {
     throw new AantjeError(

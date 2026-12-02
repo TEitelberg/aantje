@@ -40,7 +40,9 @@ export type SummaryCover =
   /** The whole table or view at a snapshot (undefined: the newest), in the read-only engine of the preview. */
   | { readonly kind: 'table'; readonly rows: number; readonly snapshot?: number; readonly sample?: number }
   /** Only the rows that the panel loaded, because the statement does more than read or its run was cancelled. */
-  | { readonly kind: 'loaded'; readonly rows: number; readonly reason: 'writes' | 'cancelled' };
+  | { readonly kind: 'loaded'; readonly rows: number; readonly reason: 'writes' | 'cancelled' }
+  /** The rows of a grid of changes (#161): what Show Changes, Show Rows Changed or Data Compare shows. */
+  | { readonly kind: 'changes'; readonly rows: number };
 
 export interface ColumnSummary {
   readonly cover: SummaryCover;
@@ -83,12 +85,14 @@ function coverRows(cover: SummaryCover): string {
       return `the whole table at ${cover.snapshot === undefined ? 'the newest snapshot' : `snapshot ${cover.snapshot}`}, ${rows}`;
     case 'loaded':
       return `the ${rows} that were loaded only`;
+    case 'changes':
+      return `the ${rows} of this grid`;
   }
 }
 
 /** A sample behind the histograms, briefly; nothing without one. */
 function sampleText(cover: SummaryCover): string {
-  return cover.kind === 'loaded' || cover.sample === undefined
+  return cover.kind === 'loaded' || cover.kind === 'changes' || cover.sample === undefined
     ? ''
     : ` The histograms come from a sample of about ${count(cover.sample)} rows.`;
 }

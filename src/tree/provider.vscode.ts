@@ -4,10 +4,15 @@ import type { TreeNode } from './refs';
 
 /**
  * The variant of a logo for the colour of its row: the logo of `media/` is drawn in the colour of the theme's
- * `charts.green` or `charts.red`, or neutral while it has none (`media/<logo>-<variant>-<light|dark>.svg`). A file has
- * one colour; a theme colour cannot reach it, so each variant has the default colours of the light and dark themes.
+ * `charts.green`, `charts.red` or `charts.orange`, or neutral while it has none
+ * (`media/<logo>-<variant>-<light|dark>.svg`). A file has one colour; a theme colour cannot reach it, so each variant has
+ * the default colours of the light and dark themes. A logo has the variants that its rows use.
  */
-const LOGO_VARIANTS: Readonly<Record<string, string>> = { 'charts.green': 'green', 'charts.red': 'red' };
+const LOGO_VARIANTS: Readonly<Record<string, string>> = {
+  'charts.green': 'green',
+  'charts.red': 'red',
+  'charts.orange': 'orange',
+};
 
 /** Maps the tree model to VS Code tree items; the model makes all decisions. */
 export class CatalogTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscode.Disposable {

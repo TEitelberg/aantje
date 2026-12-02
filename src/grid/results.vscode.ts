@@ -15,7 +15,7 @@ import type { ChartChoice } from './result-chart';
 import { ResultsRun } from './results';
 import { decide } from './results-binding';
 import type { BindingAction, BindingSnapshot } from './results-binding';
-import type { ResultsRunSummary } from './results-model';
+import type { ResultsRunState, ResultsRunSummary } from './results-model';
 import { groupCount, parseLayout, resultsPlace } from './results-place';
 import type { EditorLayout, ResultsPlace } from './results-place';
 import { GRID_CSS } from './style';
@@ -28,6 +28,8 @@ interface ResultsHost {
    * ("Open as New Query") without `text`, the script of a tip ("Open script") with it.
    */
   openQuery?(key: string, text?: string): void;
+  /** A button of the optional module was pressed (#164): `state` is the extension's own state of the run. */
+  resultAction?(id: string, key: string, state: ResultsRunState | undefined): void;
   /** Sets a window context key for `when` clauses. */
   setContext?(key: string, value: boolean): void;
   /**
@@ -592,6 +594,10 @@ export class ResultsPanels implements ResultsView {
       case 'openQuery':
       case 'openTipScript':
         this.goTo(key, run, message);
+        break;
+      case 'resultAction':
+        // What a button shows comes from the run that the extension keeps, never from the page.
+        this.host.resultAction?.(message.id, key, run.state);
         break;
       case 'copy':
       case 'export':

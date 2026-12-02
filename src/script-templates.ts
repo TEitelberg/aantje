@@ -347,6 +347,7 @@ export function scriptKindOf(ref: NodeRef): ScriptKind | undefined {
     case 'message':
     case 'fileFolder':
     case 'file':
+    case 'module':
       return undefined;
     default:
       return ref.kind;

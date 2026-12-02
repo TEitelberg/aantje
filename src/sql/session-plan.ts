@@ -17,7 +17,8 @@ import type { BoundValue, RunParameters } from './parameters';
 import { tokenRows } from './parser-engine';
 import { splitScript, statementSpans, textTokens } from './script';
 import type { ScriptStatement } from './script';
-import { statementKind } from './statement-kind';
+import { changesOnlyModule } from './module-change';
+import { calledFunctions, changesOnlySession, statementKind } from './statement-kind';
 import type { SqlToken } from './tokens';
 
 /** The text that a statement runs as, and the way back from an offset in it to the statement as written. */
@@ -29,20 +30,32 @@ export interface Runnable {
 
 /**
  * A statement of a script as it runs: `sql`, `offset` and `keyword` as written (the placeholders kept), `text` with its
- * `{{name}}` replaced, and whether it may change the catalog (`statement-kind.ts`).
+ * `{{name}}` replaced, and whether it may change the catalog (`statement-kind.ts`; a query that changes only the session
+ * does not, #258).
  */
 export interface Planned extends ScriptStatement, Runnable {
   readonly changesCatalog: boolean;
+  /** The statement changes a catalog that an optional module attached and not the lake (`module-change.ts`, #175). */
+  readonly changesModule?: boolean;
   /**
    * A query in which nothing writes and which has no placeholders: the results may run its text again, for the
    * summary of its columns or Aggregate in DuckDB.
    */
   readonly readsOnly: boolean;
+  /** The folded names of the functions that the statement calls (`calledFunctions`). */
+  readonly calls: readonly string[];
   /** The tokens of `text`, with offsets into `text`. */
   readonly tokens: readonly SqlToken[];
   /** The names of the parameters that the statement uses. */
   readonly parameters: readonly string[];
 }
+
+/** The fields of the `start` event of a statement that it has only sometimes: a change of a module, parameters, calls. */
+export const optionalFields = (statement: Planned) => ({
+  ...(statement.changesModule ? { changesModule: true } : {}),
+  ...(statement.parameters.length > 0 ? { parameters: statement.parameters } : {}),
+  ...(statement.calls.length > 0 ? { calls: statement.calls } : {}),
+});
 
 /** A script that could not be split, with the text that was split and the way back from it to the script as written. */
 export class SplitFailure extends Error {
@@ -66,6 +79,8 @@ export async function planScript(
   parser: Parser,
   script: string,
   parameters: RunParameters | undefined,
+  /** The catalogs that optional modules attached to the session, folded names. */
+  moduleCatalogs: ReadonlySet<string> = new Set(),
 ): Promise<Planned[]> {
   const written = await tokenRows(parser, script);
   const placeholders = findPlaceholders(script, textTokens(script, written));
@@ -87,8 +102,13 @@ export async function planScript(
         sql: script.slice(start, end),
         offset: start,
         keyword: statement.keyword,
-        changesCatalog: statementKind(tokens) === 'writes',
+        changesCatalog:
+          statementKind(tokens) === 'writes' &&
+          !changesOnlyModule(tokens, moduleCatalogs) &&
+          !changesOnlySession(tokens),
+        changesModule: statementKind(tokens) === 'writes' && changesOnlyModule(tokens, moduleCatalogs),
         readsOnly: statementKind(tokens) === 'reads' && used.length === 0,
+        calls: calledFunctions(tokens),
         text: statement.sql,
         tokens: tokens.map((token) => ({
           ...token,

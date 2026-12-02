@@ -20,6 +20,8 @@
 !media/aantje-icons.woff
 !media/iceberg.svg
 !media/iceberg-row-*.svg
+# The logos of the optional modules (#164): only a build that carries a module has them.
+!media/module/*.svg
 !package.json
 !CHANGELOG.md
 !LICENSE

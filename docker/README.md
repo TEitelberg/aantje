@@ -9,7 +9,7 @@ with DuckDB.
 | **workbench** | code-server (VS Code in the browser) with Jupyter, DuckDB, the DuckLake catalog `oog` and the **aantje** extension. Opens the start page on load. | http://localhost:8443 |
 | **postgres** | PostgreSQL 17: the DuckLake catalog (database `ducklake`) and the Gitea database | `localhost:5433` |
 | **rustfs** | S3-compatible object storage: the DuckLake data files (bucket `oog-lake`) and the Git objects of Gitea (`oog-gitea`) | S3 http://localhost:9000, console http://localhost:9001 |
-| **duckdb** | DuckDB 2.0.0 server that serves a second DuckLake catalog over [Quack](https://duckdb.org/quack/) (client-server protocol, experimental); the data files are in RustFS | `localhost:9494` (TLS, see below) |
+| **duckdb** | DuckDB 2.0.1 server that serves a second DuckLake catalog over [Quack](https://duckdb.org/quack/) (client-server protocol, experimental); the data files are in RustFS | `localhost:9494` (TLS, see below) |
 | **polaris** | Apache Polaris, an Iceberg REST catalog (state in Postgres, data in the RustFS bucket `oog-iceberg`); no web UI. aantje's **Sync to Iceberg...** writes to it; the target "Oog Polaris" is preconfigured | API http://localhost:8181/api/catalog |
 | **gitea** | Git server with LFS; holds the `oog-workspace` repository with the notebooks | http://localhost:3000 |
 
@@ -162,12 +162,13 @@ docker compose down -v                 # remove everything, including all data v
 ```
 
 After changing a Dockerfile or a build argument run `docker compose build`. The data lives in the named volumes
-`oog-rustfs-data`, `oog-postgres-data`, `oog-gitea-data`, `oog-quack-data`, `oog-quack-certs`, `oog-workbench-workspace` and `oog-workbench-userdata`.
+`oog-rustfs-data`, `oog-postgres-data`, `oog-gitea-data`, `oog-quack-data`, `oog-quack-certs`, `oog-workbench-workspace` and `oog-workbench-userdata`,
+and with the Ollama profile `oog-ollama-models`.
 
 ## The aantje extension
 
-The workbench image installs aantje from Open VSX as `teitelberg.aantje`, in the version of `AANTJE_VERSION` (`.env`, default `latest`). Docker keeps the layer of that step, so to update the image set the number of the new version, for example `AANTJE_VERSION=0.1.9`, and run `docker compose up -d --build`. The Extensions view of the workbench also shows when a newer version exists; **Update** installs it until the container is re-created (the extension folder belongs to the image). A volume that already has a `settings.json` keeps its old value of `extensions.autoCheckUpdates`; set it to `true` there to see the notice. To try a package you built yourself, put its VSIX
-into `images/workbench/aantje/` (`aantje-linux-x64*.vsix` or `aantje-linux-arm64*.vsix`); the build then installs that file
+The workbench image installs aantje from Open VSX as `teitelberg.aantje-dev`, in the version of `AANTJE_VERSION` (`.env`, default `latest`). Docker keeps the layer of that step, so to update the image set the number of the new version, for example `AANTJE_VERSION=0.3.1`, and run `docker compose up -d --build`. Versions before 0.3.1 exist only under the old id `teitelberg.aantje`, so a pinned older version fails the build. The Extensions view of the workbench also shows when a newer version exists; **Update** installs it until the container is re-created (the extension folder belongs to the image). A volume that already has a `settings.json` keeps its old value of `extensions.autoCheckUpdates`; set it to `true` there to see the notice. To try a package you built yourself, put its VSIX
+into `images/workbench/aantje/` (`aantje-dev-linux-x64*.vsix` or `aantje-dev-linux-arm64*.vsix`); the build then installs that file
 instead, and `*.vsix` is not tracked by Git. The connection
 profiles "Oog Lakehouse", "Oog Lakehouse S3" (own `storage`) and "Oog Quack" and the S3 settings for RustFS are
 preconfigured (`images/workbench/code-server/`); "Oog Lakehouse" uses the machine settings and the `AWS_*` variables of
@@ -190,6 +191,7 @@ images/quack/           the DuckDB server that serves the Quack catalog
 images/postgres-init/   one-shot: database and role of Gitea
 images/rustfs-init/     one-shot: creates the buckets
 images/gitea-init/      one-shot: admin account and the workspace repository
+images/ollama/          the start script of the optional Ollama service: the server and its embedding model
 ```
 
 The images `oog/*` are built locally and never pulled; the Docker Hub namespace `oog` is not ours.

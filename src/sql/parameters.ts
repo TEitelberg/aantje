@@ -4,6 +4,8 @@
 // turns into, and the values remembered per scope. Pure and free of the VS Code API and of the run code; the dialog
 // that asks for the values is `parameters.vscode.ts`.
 import { quoteIdentifier, quoteLiteral } from '../catalog/ddl';
+import { parameterTypes } from '../optional/parameters';
+import type { ModuleParameterType } from '../optional/parameters';
 import type { Diagnostic } from './syntax';
 import { isClose, isDot, isOpen, isWord, keywordOf } from './tokens';
 import type { SqlToken } from './tokens';
@@ -21,7 +23,8 @@ export const PARAMETER_TYPES: readonly ParameterType[] = ['text', 'number', 'dat
 /** A parameter as a header line declares it. */
 export interface ParameterDeclaration {
   readonly name: string;
-  readonly type: ParameterType;
+  /** A type of aantje, or the name of a type that an optional module adds (#177). */
+  readonly type: string;
   /** What the dialog proposes when there is no last value. */
   readonly defaultValue?: string;
   readonly description?: string;
@@ -146,10 +149,9 @@ function declaration(
   description: string,
 ): ParameterDeclaration | string {
   if (!NAME.test(name)) return `"${name}" is no parameter name: letters, digits and _, not first a digit`;
-  const kind = (type === '' ? 'text' : type.toLowerCase()) as ParameterType;
-  if (!PARAMETER_TYPES.includes(kind)) {
-    return `The type of ${name} is "${type}"; it is one of ${PARAMETER_TYPES.join(', ')}`;
-  }
+  const kind = type === '' ? 'text' : type.toLowerCase();
+  const known = [...PARAMETER_TYPES, ...parameterTypes.map(({ name: typeName }) => typeName)];
+  if (!known.includes(kind)) return `The type of ${name} is "${type}"; it is one of ${known.join(', ')}`;
   if (defaultValue !== '') {
     const problem = valueProblem(kind, defaultValue);
     if (problem) return `The default of ${name} is no valid value: ${problem}`;
@@ -455,7 +457,7 @@ export const defaultsOf = (parameters: readonly ParameterDeclaration[]): Record<
   Object.fromEntries(parameters.map(({ name, defaultValue }) => [name, defaultValue]));
 
 /** Why a value does not fit its type, or undefined when it does. */
-export function valueProblem(type: ParameterType, value: string): string | undefined {
+export function valueProblem(type: string, value: string): string | undefined {
   switch (type) {
     case 'number':
       return NUMBER.test(value.trim()) ? undefined : 'a number such as 42, -1.5 or 2e6';
@@ -464,8 +466,13 @@ export function valueProblem(type: ParameterType, value: string): string | undef
     case 'identifier':
       return value === '' ? 'a name; it cannot be empty' : undefined;
     default:
-      return undefined;
+      return moduleType(type)?.valueProblem?.(value);
   }
+}
+
+/** The type of a module with this name in a header, or undefined for a type of aantje. */
+export function moduleType(type: string): ModuleParameterType | undefined {
+  return parameterTypes.find(({ name }) => name === type);
 }
 
 /** Why a parameter cannot be used as it is (an identifier bound as `$name`), or undefined. */
@@ -510,12 +517,46 @@ export function runParameters(
     if (answer === undefined) return { problem: `The parameter ${name} has no value.` };
     const wrong = valueProblem(type, answer);
     if (wrong) return { problem: `The value of ${name} is no ${type}: give ${wrong}.` };
+    // What a type of a module makes of a value is made by `resolveRunParameters`, which may have to ask a service; the
+    // value as it was typed is bound as a text where the script writes `$name`, so that one question serves both.
+    if (!isCoreType(type)) {
+      if (kinds.includes('value')) values.set(name, { type: 'text', text: answer });
+      continue;
+    }
     if (kinds.includes('text')) text.set(name, sqlText(type, answer));
     if (kinds.includes('value') && type !== 'identifier') {
       values.set(name, { type, text: type === 'text' ? answer : answer.trim() });
     }
   }
   return { parameters: { text, values } };
+}
+
+const isCoreType = (type: string): type is ParameterType =>
+  (PARAMETER_TYPES as readonly string[]).includes(type);
+
+/**
+ * `runParameters`, and then the SQL text of the parameters of a type that a module adds (#177): the module may take time
+ * and may fail, and a failure is the problem of the run, so that nothing runs. `signal` ends a service that does not answer.
+ */
+export async function resolveRunParameters(
+  parameters: readonly ScriptParameter[],
+  answers: Readonly<Record<string, string>>,
+  signal: AbortSignal,
+): Promise<{ parameters: RunParameters } | { problem: string }> {
+  const checked = runParameters(parameters, answers);
+  if ('problem' in checked) return checked;
+  const text = new Map(checked.parameters.text);
+  for (const { name, type, kinds } of parameters) {
+    const added = moduleType(type);
+    if (!added || !kinds.includes('text')) continue;
+    try {
+      text.set(name, await added.sqlText(answers[name] ?? '', signal));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return { problem: `The value of ${name} could not be made into SQL: ${reason}` };
+    }
+  }
+  return { parameters: { ...checked.parameters, text } };
 }
 
 /**

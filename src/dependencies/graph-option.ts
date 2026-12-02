@@ -37,6 +37,7 @@ export interface GraphOptionInput {
   readonly picture: Picture;
   /** The object of the report, drawn larger; null for the lake or a schema. */
   readonly target: number | null;
+  /** The selected object, which has the thick frame; the object of the report has none unless it is selected. */
   readonly selected: number | undefined;
   /** Zoom to fit the boxes that are not faint; the zoom stays as it is otherwise. */
   readonly frame: boolean;
@@ -54,8 +55,8 @@ export interface FrameFit {
 // Labels of up to 280 pixels below the boxes; a zoom of 3 gives the rows of a large lake room for their labels.
 const FRAME_FIT: FrameFit = { room: [280, 60], max: 3 };
 
-// The smallest and the largest of the values, which are not empty.
-function span(values: readonly number[]): readonly [number, number] {
+/** The smallest and the largest of the values, which are not empty. */
+export function span(values: readonly number[]): readonly [number, number] {
   let low = Infinity;
   let high = -Infinity;
   for (const value of values) {
@@ -69,12 +70,14 @@ function span(values: readonly number[]): readonly [number, number] {
  * The centre and the zoom that frame the points that are not faint, in the units of the layout. At zoom 1 ECharts fits
  * every point into 80 % of the chart and keeps the shape; it zooms around `center`. A frame zooms in until what is not
  * faint and the room of `fit` fill the chart, at least 1 and at most `fit.max`; without the size of the chart it
- * stays at 1. Undefined when every point is faint.
+ * stays at 1. Undefined when every point is faint. A graph that is drawn at its true size (`trueSize`: one unit is a
+ * pixel at zoom 1, whatever the chart, as the column graph is) is zoomed from there instead of from the fit.
  */
 export function frameOf(
   points: readonly { readonly x: number; readonly y: number; readonly faint: boolean }[],
   fit: FrameFit,
   size: ChartSize | undefined,
+  trueSize = false,
 ): { readonly center: [number, number]; readonly zoom: number } | undefined {
   const framed = points.filter(({ faint }) => !faint);
   if (framed.length === 0) return undefined;
@@ -85,8 +88,9 @@ export function frameOf(
   const center: [number, number] = [(frameLeft + frameRight) / 2, (frameTop + frameBottom) / 2];
   if (!size || size.width <= 0 || size.height <= 0) return { center, zoom: 1 };
   // Pixels per unit at zoom 1; ECharts widens a box without width or height by one unit on each side.
-  const scale =
-    0.8 * Math.min(size.width / Math.max(right - left, 2), size.height / Math.max(bottom - top, 2));
+  const scale = trueSize
+    ? 1
+    : 0.8 * Math.min(size.width / Math.max(right - left, 2), size.height / Math.max(bottom - top, 2));
   const fits = (pixels: number, units: number): number => (units === 0 ? Infinity : pixels / (scale * units));
   const zoom = Math.min(
     fits(size.width - fit.room[0], frameRight - frameLeft),
@@ -121,7 +125,7 @@ export function graphOption(input: GraphOptionInput, palette: Palette): ChartOpt
   const colour = kindColours(palette);
   const at = (item: PictureItem): [number, number] => [item.column * COLUMN_GAP, item.row * ROW_GAP];
   const data = picture.items.map((item) => {
-    const marked = item.node !== undefined && (item.node === target || item.node === selected);
+    const marked = item.node !== undefined && item.node === selected;
     const missing = item.kind === 'missing';
     const [x, y] = at(item);
     return {
@@ -181,7 +185,8 @@ export function graphOption(input: GraphOptionInput, palette: Palette): ChartOpt
         edgeSymbol: ['none', 'arrow'],
         edgeSymbolSize: 8,
         labelLayout: { hideOverlap: true },
-        emphasis: { focus: 'adjacency', lineStyle: { width: 3 } },
+        // What stands out is the page's: the selection, or the object under the pointer while nothing is selected.
+        emphasis: { disabled: true },
         label: {
           show: true,
           position: 'bottom',

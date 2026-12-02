@@ -1,7 +1,9 @@
+import { homedir } from 'node:os';
 import { AantjeError } from '../errors';
 import type { StorageValues } from '../storage/config';
 import { StorageSecretStore } from '../storage/secrets';
 import type { SecretsPort, SettingsPort } from './ports';
+import type { IdMemory } from './remembered-ids';
 import type { ConnectionProfile } from './profile';
 import {
   boundPassword,
@@ -11,6 +13,7 @@ import {
   parseProfiles,
   passwordSecretKey,
   effectiveStorage,
+  expandHome,
   passwordSecretValue,
   signsInWithToken,
   toSettingEntry,
@@ -25,18 +28,28 @@ export class ConnectionStore {
   constructor(
     private readonly settings: SettingsPort,
     private readonly secrets: SecretsPort,
+    /** The ids of the entries without `id`; every read of the setting goes through it, so that all callers see one id. */
+    private readonly ids: IdMemory,
     /** Called with every password read or written, so the log redactor knows it. */
     private readonly registerSecret: (value: string) => void = () => undefined,
+    /** Ids that a new connection must not get, because entries of an optional module name them. */
+    private readonly reserved: () => readonly string[] = () => [],
   ) {
     this.storage = new StorageSecretStore(secrets, registerSecret);
   }
 
+  /** The profiles of the setting; the path of a SQLite or DuckDB catalog with a leading `~` is in the home folder. */
   list(): ConnectionProfile[] {
-    return parseProfiles(this.settings.read()).profiles;
+    const home = homedir();
+    return this.parse(this.settings.read()).profiles.map((profile) =>
+      profile.kind === 'sqlite' || profile.kind === 'duckdb'
+        ? { ...profile, path: expandHome(profile.path, home) }
+        : profile,
+    );
   }
 
   problems(): string[] {
-    return parseProfiles(this.settings.read()).problems;
+    return this.parse(this.settings.read()).problems;
   }
 
   get(id: string): ConnectionProfile | undefined {
@@ -44,7 +57,7 @@ export class ConnectionStore {
   }
 
   newId(name: string): string {
-    return newProfileId(name, this.rawEntries());
+    return newProfileId(name, this.rawEntries(), this.ids.all(), this.reserved());
   }
 
   /**
@@ -77,7 +90,7 @@ export class ConnectionStore {
    */
   async add(profile: ConnectionProfile, password?: string, storageValues?: StorageValues): Promise<void> {
     const entries = this.rawEntries();
-    const profiles = parseProfiles(entries).profiles;
+    const profiles = this.parse(entries).profiles;
     if (profiles.some(({ id }) => id === profile.id)) {
       throw new AantjeError('INVALID_PROFILE', `A connection with the id "${profile.id}" already exists.`);
     }
@@ -121,6 +134,16 @@ export class ConnectionStore {
     await this.settings.write(entries.filter((_, i) => i !== index));
     await this.secrets.delete(passwordSecretKey(id));
     await this.storage.delete(id);
+    // An entry of an optional module that names the id keeps its saved keys; a hand-written entry without `id` must not
+    // take the id and with it the namespace and the keys, so the id stays taken on this machine (#401).
+    await this.ids.release(id, this.reserved().includes(id));
+  }
+
+  /** `parseProfiles` with the remembered ids; the ids it derived are remembered before the entries can change. */
+  private parse(raw: unknown) {
+    const parsed = parseProfiles(raw, this.ids.all());
+    this.ids.remember(parsed.derived);
+    return parsed;
   }
 
   private rawEntries(): unknown[] {
@@ -140,7 +163,7 @@ export class ConnectionStore {
 
   private locate(id: string) {
     const entries = this.rawEntries();
-    const parsed = parseEntries(entries);
+    const parsed = parseEntries(entries, this.ids.all());
     const index = parsed.findIndex(({ profile }) => profile?.id === id);
     const current = parsed[index]?.profile;
     if (!current) {

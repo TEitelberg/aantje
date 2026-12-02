@@ -75,7 +75,14 @@ export type NodeRef =
       readonly root: string;
       readonly entry: FileEntry;
     }
-  | { readonly kind: 'message'; readonly connectionId: string; readonly text: string };
+  | { readonly kind: 'message'; readonly connectionId: string; readonly text: string }
+  /** A node of an optional module (#173): `data` is the module's own and read only by it. */
+  | {
+      readonly kind: 'module';
+      readonly connectionId: string;
+      readonly module: string;
+      readonly data?: unknown;
+    };
 
 /** A folder of the Files folder: the root it belongs to, its own path, and what the folder shares. */
 export interface FilePlace {
@@ -129,7 +136,12 @@ export type FolderRef =
       readonly table: TableInfo;
       readonly tags: TagsInfo;
     }
-  | { readonly folder: 'snapshots'; readonly total?: number }
+  | {
+      readonly folder: 'snapshots';
+      readonly total?: number;
+      /** How many of the newest snapshots it lists, or `all` after Show All Snapshots. */
+      readonly limit: number | 'all';
+    }
   | { readonly folder: 'queryHistory' }
   /** The favourites of the Query History, its first child while there are any. */
   | { readonly folder: 'favorites' }
@@ -150,8 +162,11 @@ export interface TreeNode {
   icon: string;
   /** Theme colour id for the icon, e.g. `charts.green`; on a row with a logo, the variant of the logo. */
   iconColor?: string;
-  /** A logo of `media/` (`media/<logo>-<variant>-<theme>.svg`) instead of the codicon, which stays for a tree that has no `media/`. */
-  logo?: 'iceberg-row';
+  /**
+   * A logo of `media/` (`media/<logo>-<variant>-<theme>.svg`, for example `iceberg-row`, or `module/<name>` of an optional module) instead of the
+   * codicon, which stays for a tree that has no `media/`.
+   */
+  logo?: string;
   /** Matches the `viewItem` conditions of the menus in package.json. */
   contextValue: string;
   /** Runs on click; receives the node. */

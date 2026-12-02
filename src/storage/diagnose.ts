@@ -50,7 +50,8 @@ const RULES: readonly Rule[] = [
       /\b(?:ContainerNotFound|FilesystemNotFound)\b|The specified (?:container|filesystem) does not exist/i,
     kinds: AZURE,
   },
-  { problem: 'not-found', pattern: /HTTP 404|\bNoSuchKey\b/ },
+  // `Status { status: 404 }` is how the object store of an optional module's extension spells an answer of 404 that has no error code (#437).
+  { problem: 'not-found', pattern: /HTTP 404|\bStatus \{ status: 404\b|\bNoSuchKey\b/ },
   {
     problem: 'not-found',
     pattern: /\b(?:BlobNotFound|PathNotFound|ResourceNotFound)\b|The specified (?:blob|path) does not exist/i,
@@ -72,7 +73,8 @@ const RULES: readonly Rule[] = [
   // The store refused the request: HTTP 401 or 403, or the code of bad keys or a bad token.
   {
     problem: 'denied',
-    pattern: /HTTP 40[13]|\bAccessDenied\b|\bSignatureDoesNotMatch\b|\bInvalidAccessKeyId\b/,
+    pattern:
+      /HTTP 40[13]|\bStatus \{ status: 40[13]\b|\bAccessDenied\b|\bSignatureDoesNotMatch\b|\bInvalidAccessKeyId\b/,
   },
   {
     problem: 'denied',
@@ -152,10 +154,10 @@ export function otherPlaceCause(context: StorageContext): string {
     : 'the setting aantje.s3.endpoint, the bucket or the data_path of the catalog points to another store than the one the lake was written to';
 }
 
-/** The text for a refusal (HTTP 403) of the storage in the SQL editor. */
+/** The text for a refusal (HTTP 401 or 403) of the storage in the SQL editor: it names no code, as the store may have answered either (#436). */
 export function refusedText(context: StorageContext): string {
   if (!context.perConnection) {
-    return 'The object store refused access to the data path (HTTP 403). Check the S3 credentials and their permissions on the bucket.';
+    return 'The object store refused access to the data path. Check the S3 credentials and their permissions on the bucket.';
   }
   const azure = context.kind === 'azure' || context.kind === 'onelake';
   const what = azure

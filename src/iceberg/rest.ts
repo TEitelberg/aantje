@@ -1,90 +1,34 @@
 import { maskSecrets } from '../secrets';
-import type { IcebergFact } from './status';
+import type { IcebergName } from './copy';
 import { oauth2ServerUriOf } from './target';
 import type { IcebergTarget } from './target';
+
+// The few calls to the REST API of the catalog that DuckDB's iceberg extension cannot make (#203, #477): telling a table
+// whose metadata is gone, dropping it, and dropping the empty table that OneLake leaves after a failed write. DuckDB
+// loads a table before it drops it, and its error does not carry the type of the catalog's error. Everything else goes
+// through the extension (`facts.ts`, `copy.ts`, `sync.ts`).
 
 /** The part of `fetch` the client uses; a test passes its own. */
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 const REQUEST_TIMEOUT_MS = 15_000;
-const PARALLEL = 8;
 
-/**
- * The 64 bit snapshot ids of a table response as text: `JSON.parse` would round them. The keys that carry them are named in
- * the Iceberg REST specification, so only their numbers are quoted.
- */
-export function quoteSnapshotIds(text: string): string {
-  return text.replace(
-    /("(?:current-snapshot-id|snapshot-id|parent-snapshot-id)"\s*:\s*)(-?\d{15,})/g,
-    '$1"$2"',
-  );
-}
-
-interface Metadata {
-  readonly 'current-snapshot-id'?: unknown;
-  readonly 'snapshot-log'?: unknown;
-}
-
-function factOf(text: string): IcebergFact {
-  const body = JSON.parse(quoteSnapshotIds(text)) as { metadata?: Metadata };
-  const metadata = body.metadata ?? {};
-  const id = (value: unknown): string | undefined =>
-    typeof value === 'string' || typeof value === 'number' ? String(value) : undefined;
-  const current = id(metadata['current-snapshot-id']);
-  const log = Array.isArray(metadata['snapshot-log'])
-    ? (metadata['snapshot-log'] as { 'snapshot-id'?: unknown }[]).flatMap(
-        (entry) => id(entry['snapshot-id']) ?? [],
-      )
-    : [];
-  // A table without a snapshot has the id -1 in some catalogs.
-  return { kind: 'table', current: current === '-1' ? undefined : current, log };
-}
-
-/**
- * Asks the REST catalog for the current snapshot and the snapshot log of each table; no DuckDB and no write. Signs in with
- * the secret of the target (OAuth2 client credentials, or the token). A failure that hits every table (sign-in, the
- * catalog is down) is returned as `error`, one that hits a table is the fact of that table.
- */
-export async function readIcebergFacts(
-  target: IcebergTarget,
-  secret: string | undefined,
-  tables: readonly { readonly schema: string; readonly table: string }[],
-  fetcher: Fetch = fetch,
-): Promise<{ readonly facts: Map<string, IcebergFact>; readonly error?: string }> {
-  const hidden = secret === undefined ? [] : [secret];
-  const failure = (cause: unknown): string =>
-    maskSecrets(cause instanceof Error ? cause.message : String(cause), hidden);
-  const facts = new Map<string, IcebergFact>();
-  let headers: Record<string, string>;
-  let prefix: string;
+/** The error of an answer of the catalog as the Iceberg REST specification shapes it: `{ "error": { "type", "message" } }`. */
+function catalogErrorOf(text: string): { readonly type?: string; readonly message?: string } {
   try {
-    headers = await signIn(target, secret, fetcher);
-    prefix = await prefixOf(target, headers, fetcher);
-  } catch (cause) {
-    return { facts, error: failure(cause) };
+    const error = (JSON.parse(text) as { error?: { type?: unknown; message?: unknown } }).error;
+    return {
+      ...(typeof error?.type === 'string' ? { type: error.type } : {}),
+      ...(typeof error?.message === 'string' ? { message: error.message } : {}),
+    };
+  } catch {
+    return {};
   }
-  const base = target.endpoint.replace(/\/+$/, '');
-  const queue = [...tables];
-  const worker = async (): Promise<void> => {
-    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
-      const key = `${next.schema}.${next.table}`;
-      try {
-        const response = await fetcher(
-          `${base}/v1/${encodeURIComponent(prefix)}/namespaces/${encodeURIComponent(next.schema)}/tables/${encodeURIComponent(next.table)}`,
-          { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) },
-        );
-        if (response.status === 404) facts.set(key, { kind: 'missing' });
-        else if (!response.ok)
-          facts.set(key, { kind: 'error', message: `The catalog answered HTTP ${response.status}.` });
-        else facts.set(key, factOf(await response.text()));
-      } catch (cause) {
-        facts.set(key, { kind: 'error', message: failure(cause) });
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(PARALLEL, queue.length) }, worker));
-  return { facts };
 }
+
+// The catalog lists the table, but cannot read its metadata file: the file is gone (Iceberg's NotFoundException, which
+// Polaris answers with HTTP 400). A table that does not exist is NoSuchTableException with HTTP 404.
+const LOST = 'NotFoundException';
 
 async function signIn(
   target: IcebergTarget,
@@ -135,24 +79,96 @@ async function prefixOf(
   return typeof prefix === 'string' && prefix !== '' ? prefix : target.warehouse;
 }
 
+/** Signs in, and the URL of the table and the headers that ask for it. */
+async function tableRequest(
+  target: IcebergTarget,
+  secret: string | undefined,
+  table: IcebergName,
+  fetcher: Fetch,
+): Promise<{ readonly url: string; readonly headers: Record<string, string> }> {
+  const headers = await signIn(target, secret, fetcher);
+  const prefix = await prefixOf(target, headers, fetcher);
+  return {
+    url: `${target.endpoint.replace(/\/+$/, '')}/v1/${encodeURIComponent(prefix)}/namespaces/${encodeURIComponent(table.namespace)}/tables/${encodeURIComponent(table.name)}`,
+    headers,
+  };
+}
+
+/**
+ * What the catalog says when it lists the table but its metadata file is gone (see `LOST`), free of the secret;
+ * undefined for a table that loads, does not exist or fails in another way.
+ */
+export async function lostTableReason(
+  target: IcebergTarget,
+  secret: string | undefined,
+  table: IcebergName,
+  fetcher: Fetch = fetch,
+): Promise<string | undefined> {
+  return lostOf(await tableRequest(target, secret, table, fetcher), secret, fetcher);
+}
+
+async function lostOf(
+  { url, headers }: { readonly url: string; readonly headers: Record<string, string> },
+  secret: string | undefined,
+  fetcher: Fetch,
+): Promise<string | undefined> {
+  const response = await fetcher(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  if (response.ok) return undefined;
+  const error = catalogErrorOf(await response.text().catch(() => ''));
+  if (error.type !== LOST) return undefined;
+  const said = [error.type, error.message].filter((part) => part !== undefined && part !== '').join(': ');
+  return maskSecrets(said, secret === undefined ? [] : [secret]).slice(0, 500);
+}
+
+/**
+ * Drops the table when the catalog lists it but its metadata file is gone (see `LOST`): nobody can read or write it, and
+ * DuckDB cannot even drop it, as it loads the table first. The catalog entry is dropped without purge, so no file is
+ * deleted. True when it dropped one; a table that loads is never dropped.
+ */
+export async function dropLostTable(
+  target: IcebergTarget,
+  secret: string | undefined,
+  table: IcebergName,
+  fetcher: Fetch = fetch,
+): Promise<boolean> {
+  const request = await tableRequest(target, secret, table, fetcher);
+  if ((await lostOf(request, secret, fetcher)) === undefined) return false;
+  const { url, headers } = request;
+  const dropped = await fetcher(`${url}?purgeRequested=false`, {
+    method: 'DELETE',
+    headers,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  return dropped.ok;
+}
+
+/** Whether the answer of the catalog has no current snapshot: none, or -1 as some catalogs write it. */
+function hasNoSnapshot(text: string): boolean {
+  try {
+    const metadata = (JSON.parse(text) as { metadata?: { 'current-snapshot-id'?: unknown } }).metadata;
+    const current = metadata?.['current-snapshot-id'];
+    // Only absent or -1 counts: a real id may lose digits in JSON.parse, but stays a number other than -1.
+    return current === undefined || current === null || current === -1;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Drops the table when the catalog has it without any snapshot: nothing is lost. OneLake creates a table before its
  * data (it does not stage a create), so a write that fails there leaves such an empty table, which DuckDB does not list
- * and which a later create runs into (`AlreadyExistsException`). True when it dropped one.
+ * and which a later create runs into (`AlreadyExistsException`). True when it dropped one. Whether DuckDB lists and
+ * drops it on OneLake as it does on Polaris is #478.
  */
 export async function dropEmptyTable(
   target: IcebergTarget,
   secret: string | undefined,
-  table: { readonly namespace: string; readonly name: string },
+  table: IcebergName,
   fetcher: Fetch = fetch,
 ): Promise<boolean> {
-  const headers = await signIn(target, secret, fetcher);
-  const prefix = await prefixOf(target, headers, fetcher);
-  const url = `${target.endpoint.replace(/\/+$/, '')}/v1/${encodeURIComponent(prefix)}/namespaces/${encodeURIComponent(table.namespace)}/tables/${encodeURIComponent(table.name)}`;
+  const { url, headers } = await tableRequest(target, secret, table, fetcher);
   const response = await fetcher(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-  if (!response.ok) return false;
-  const fact = factOf(await response.text());
-  if (fact.kind !== 'table' || fact.current !== undefined) return false;
+  if (!response.ok || !hasNoSnapshot(await response.text())) return false;
   const dropped = await fetcher(url, {
     method: 'DELETE',
     headers,

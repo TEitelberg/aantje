@@ -18,12 +18,17 @@ import type { CopyRequest, CopyResult, IcebergName } from './copy';
 import { AantjeError, isAborted, userMessageOf } from '../errors';
 import { FabricApi } from '../fabric/api';
 import { waitForConversion } from '../fabric/conversion';
+import type { WrittenTable } from '../fabric/conversion';
 import type { AzureAuth } from '../azure/auth.vscode';
 import { addTargetFlow, copyToIcebergFlow, removeIcebergTargetFlow } from './flow';
 import type { CopySource, IcebergFlowDeps } from './flow';
 import { extraCastsOf } from './mapping';
 import { readCopyPlan, readPartitions } from './plan';
 import { readLakeFacts } from './read';
+import { readIcebergFacts } from './facts';
+import { lostTableReason } from './rest';
+import { loadEngine } from '../duckdb/engine';
+import { readDataSettings } from '../data/access.vscode';
 import { icebergNameOfRecord, syncToIceberg } from './sync';
 import type { SyncRequest, SyncResult } from './sync';
 import { coveredRecords, syncIcebergFlow } from './sync-flow';
@@ -63,10 +68,27 @@ export function createIcebergStores(
   return {
     targets,
     copies,
-    statuses: new IcebergStatuses({ targets, copies, reader, log }),
+    statuses: new IcebergStatuses({
+      targets,
+      copies,
+      reader,
+      log,
+      // The Iceberg side of a check through DuckDB's iceberg extension, in an engine of its own per check, so that a
+      // Fabric token is always the newest one (an attached catalog keeps the token it was attached with).
+      facts: async (target, secret, tables) =>
+        readIcebergFacts(target, secret, tables, {
+          engine: await loadEngine('; checking an Iceberg sync needs it.'),
+          extensionDirectory: readDataSettings().extensionDirectory,
+          lost: (table) => lostTableReason(target, secret, table),
+        }),
+    }),
     fabric: (tenant) => new FabricApi({ token: () => auth.fabricToken(tenant), log }),
   };
 }
+
+/** A table that a sync wrote, with the metadata file that the write left when the catalog said it. */
+const written = (name: IcebergName, metadataLocation: string | undefined): WrittenTable =>
+  metadataLocation === undefined ? name : { ...name, metadataLocation };
 
 interface IcebergCommandEnv extends ReportHostEnv {
   readonly tree: CatalogTree;
@@ -151,7 +173,9 @@ async function runCopy(
   void afterFabricSync(
     env,
     request.target,
-    result.tables.filter((table) => table.status === 'copied').map((table) => table.iceberg),
+    result.tables
+      .filter((table) => table.status === 'copied')
+      .map((table) => written(table.iceberg, table.icebergMetadata)),
   );
   return result;
 }
@@ -171,7 +195,7 @@ async function runSync(
     request.target,
     result.tables
       .filter((table) => table.status === 'synced')
-      .map((table) => icebergNameOfRecord(table.step)),
+      .map((table) => written(icebergNameOfRecord(table.step), table.icebergMetadata)),
   );
   return result;
 }
@@ -184,7 +208,7 @@ async function runSync(
 async function afterFabricSync(
   env: Runner,
   target: IcebergTarget,
-  names: readonly IcebergName[],
+  names: readonly WrittenTable[],
 ): Promise<void> {
   const { fabric } = target;
   if (!fabric || names.length === 0) return;

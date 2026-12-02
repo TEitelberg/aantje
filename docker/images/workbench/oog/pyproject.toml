@@ -10,8 +10,8 @@ requires-python = ">=3.11"
 # Direct dependencies of the workbench live here and are pinned (verified together on Python 3.11-3.13);
 # transitive ones are frozen by the image's constraints file.
 dependencies = [
-    # DuckDB with DuckLake (extension ducklake exists for v2.0.0 on linux_amd64 and linux_arm64)
-    "duckdb==2.0.0",
+    # DuckDB with DuckLake (extension ducklake exists for v2.0.1 on linux_amd64 and linux_arm64)
+    "duckdb==2.0.1",
     "pandas==2.3.3",
     "pyarrow==26.0.0",
     "polars==2.1.0",

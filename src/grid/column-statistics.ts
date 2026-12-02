@@ -21,6 +21,8 @@ export interface StatisticsHooks {
   readonly changed: () => void;
   /** The rows that were read of a result that was cut; its notice stands in the line above the grid. */
   readonly cut?: number;
+  /** A grid of changes has the column of the marks after the row numbers (#161); the row of statistics skips it too. */
+  readonly marks?: boolean;
 }
 
 export interface ColumnStatistics {
@@ -167,6 +169,7 @@ export function columnStatistics(host: HostPort, hooks: StatisticsHooks): Column
     if (summary) {
       row.replaceChildren(
         el('td', 'rn'),
+        ...(hooks.marks === true ? [el('td', 'mk')] : []),
         ...hooks.columns.map((_, index) => statisticsCell(summary.columns[index], summary.cover.rows)),
       );
     }

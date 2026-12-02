@@ -30,11 +30,6 @@ export function watchProfiles(env: ProfileWatchEnv): ProfileWatch {
   const { store, tree, logger } = env;
   const editing = new Set<string>();
   let known = signaturesOf(store.list());
-  // The set of problems last logged, and the one last warned about.
-  let logged = '';
-  let warned = '';
-  // The user has seen the view of aantje in this window; only then does it warn.
-  let shown = false;
 
   function reopenChanged(): void {
     const profiles = store.list();
@@ -47,35 +42,10 @@ export function watchProfiles(env: ProfileWatchEnv): ProfileWatch {
     }
   }
 
-  /** Logs skipped setting entries once per new set, and warns once per new set when the user has seen the view. */
-  function reportProblems(): void {
-    const problems = store.problems();
-    const text = problems.join('\n');
-    if (text !== logged) {
-      logged = text;
-      for (const problem of problems) {
-        logger.warn(`Ignored an entry of "aantje.connections": ${problem}`);
-      }
-    }
-    if (!shown || text === warned) {
-      return;
-    }
-    warned = text;
-    const warning = invalidEntriesText(problems.length);
-    if (warning) {
-      void vscode.window.showWarningMessage(warning);
-    }
-  }
-
-  // The log at once, also in a window that uses aantje only through its commands or its MCP server.
-  reportProblems();
   return {
     editing,
     disposable: vscode.Disposable.from(
-      whenShown(env.view, () => {
-        shown = true;
-        reportProblems();
-      }),
+      watchSkippedEntries('aantje.connections', () => store.problems(), logger, env.view),
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (!event.affectsConfiguration('aantje.connections')) {
           return;
@@ -85,9 +55,58 @@ export function watchProfiles(env: ProfileWatchEnv): ProfileWatch {
         env.editors.profilesChanged().catch((error: unknown) => {
           logger.error('Updating the SQL sessions after a change of the connections failed.', error);
         });
-        reportProblems();
         env.onChanged();
       }),
     ),
   };
+}
+
+/**
+ * Says which entries of a list setting were skipped: in the log at once and after each change of the setting, and in a
+ * warning once the user has seen the view of aantje; each once per new set of problems.
+ */
+export function watchSkippedEntries(
+  setting: string,
+  problems: () => readonly string[],
+  logger: Logger,
+  view: ShownView,
+): vscode.Disposable {
+  // The set of problems last logged, and the one last warned about.
+  let logged = '';
+  let warned = '';
+  // The user has seen the view of aantje in this window; only then does it warn.
+  let shown = false;
+
+  function report(): void {
+    const current = problems();
+    const text = current.join('\n');
+    if (text !== logged) {
+      logged = text;
+      for (const problem of current) {
+        logger.warn(`Ignored an entry of "${setting}": ${problem}`);
+      }
+    }
+    if (!shown || text === warned) {
+      return;
+    }
+    warned = text;
+    const warning = invalidEntriesText(setting, current.length);
+    if (warning) {
+      void vscode.window.showWarningMessage(warning);
+    }
+  }
+
+  // The log at once, also in a window that uses aantje only through its commands or its MCP server.
+  report();
+  return vscode.Disposable.from(
+    whenShown(view, () => {
+      shown = true;
+      report();
+    }),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration(setting)) {
+        report();
+      }
+    }),
+  );
 }

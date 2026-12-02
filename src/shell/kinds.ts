@@ -11,6 +11,7 @@ import { inactivePage } from '../inactive-tables/page';
 import { parquetPage } from '../parquet/page';
 import { partitionPage } from '../partitioning/page';
 import { propertiesPage } from '../properties-report/page';
+import { reportPages } from '../optional/reports';
 import { snapshotReportPage } from '../snapshot-report/page';
 import { schemaHistoryPage } from '../schema-history/page';
 import { statisticsPage } from '../stats/page';
@@ -38,4 +39,5 @@ export const pageKinds: readonly PageKind<unknown>[] = [
   partitionPage,
   lastGoodPage,
   inactivePage,
+  ...reportPages,
 ];

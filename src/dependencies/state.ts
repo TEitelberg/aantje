@@ -1,6 +1,9 @@
 import { isCount, isNullOr, isOneOf, isOptional, isShape, isString } from '../guards';
+import { columnsOf } from './columns';
 import { nodeKey } from './graph';
-import { DEPTHS } from './model';
+import { startColumns } from './highlight';
+import type { Subject } from './highlight';
+import { DEPTHS, MAX_DEPTH } from './model';
 import type { DependenciesData } from './model';
 import { GRAPH_REACHES } from './picture';
 import type { GraphReach } from './picture';
@@ -39,14 +42,37 @@ export const firstTab = (data: DependenciesData): DependenciesTab =>
 export interface DependenciesChoices {
   readonly tab: DependenciesTab;
   readonly reach: GraphReach;
-  /** The depth of the tables of an object. */
+  /** The depth of the tables of an object, and of what the graphs stand out around the selection or the pointer. */
   readonly depth: number;
   /** The text of the filter box of the table of the lake or a schema. */
   readonly text: string;
   /** The page of that table; undefined for the first. */
   readonly page?: number | undefined;
-  /** The object selected in the graph, an index into the nodes of the data. */
+  /** The object selected in the graph of the objects, an index into the nodes of the data; undefined for none. */
   readonly selected?: number | undefined;
+  /** The selection of the column graph: one column, or every column of an object; undefined for none. */
+  readonly selectedColumns?: Subject | undefined;
+}
+
+/**
+ * The choices of a report that was not opened before. The graphs start with a selection: the object of the report, and
+ * in the column graph its columns, or the one column that Show Column Lineage named. Once a report has been shown, the
+ * choices are saved with the selection as it is, so that a selection the user took away stays away.
+ */
+export const startChoices = (data: DependenciesData): DependenciesChoices => ({
+  tab: firstTab(data),
+  reach: 'connected',
+  depth: MAX_DEPTH,
+  text: '',
+  selected: data.target ?? undefined,
+  selectedColumns: startColumns(data),
+});
+
+// The selection of the column graph as the page hands it to VS Code: the object by its key, and the column by its name.
+interface SavedColumns {
+  readonly object: string;
+  // Missing for every column of the object.
+  readonly name?: string | undefined;
 }
 
 // The page hands this to VS Code; the selection is kept by name, as the numbers may shift.
@@ -61,6 +87,7 @@ interface SavedState {
   readonly text: string;
   readonly page?: number | undefined;
   readonly selected?: string | undefined;
+  readonly columns?: SavedColumns | undefined;
 }
 
 const isSavedState = isShape({
@@ -72,12 +99,21 @@ const isSavedState = isShape({
   text: isString,
   page: isOptional(isCount),
   selected: isOptional(isString),
+  columns: isOptional(isShape({ object: isString, name: isOptional(isString) })),
 });
 
 const targetKey = (data: DependenciesData): string | null => {
   const node = data.target === null ? undefined : data.nodes[data.target];
   return node ? nodeKey(node) : null;
 };
+
+function savedColumns(data: DependenciesData, columns: Subject | undefined): SavedColumns | undefined {
+  const node = columns === undefined ? undefined : data.nodes[columns.node];
+  if (columns === undefined || !node) return undefined;
+  const column = columns.column === undefined ? undefined : data.lineage?.columns[columns.column];
+  if (columns.column !== undefined && !column) return undefined;
+  return { object: nodeKey(node), ...(column ? { name: column.name } : {}) };
+}
 
 export function saveChoices(data: DependenciesData, choices: DependenciesChoices): SavedState {
   const node = choices.selected === undefined ? undefined : data.nodes[choices.selected];
@@ -90,11 +126,26 @@ export function saveChoices(data: DependenciesData, choices: DependenciesChoices
     text: choices.text,
     ...(choices.page === undefined ? {} : { page: choices.page }),
     selected: node ? nodeKey(node) : undefined,
+    columns: savedColumns(data, choices.selectedColumns),
   };
 }
 
+// The column selection that was saved, found again in the data by the key of its object and the name of its column.
+function restoredColumns(data: DependenciesData, saved: SavedColumns | undefined): Subject | undefined {
+  const { lineage } = data;
+  const node =
+    saved === undefined ? -1 : data.nodes.findIndex((candidate) => nodeKey(candidate) === saved.object);
+  if (saved === undefined || !lineage || node < 0) return undefined;
+  if (saved.name === undefined) return columnsOf(lineage, node).length > 0 ? { node } : undefined;
+  const column = lineage.columns.findIndex(
+    (candidate) => candidate.node === node && candidate.name === saved.name,
+  );
+  return column < 0 ? undefined : { node, column };
+}
+
 /**
- * Restores the choices for the same report: the selected object if it still exists, the tab if the report has it.
+ * Restores the choices for the same report: the selections if their objects and columns still exist, the tab if the
+ * report has it. A saved report without a selection keeps none, whatever the report starts with (`startChoices`).
  * Undefined for foreign state, another connection or another object.
  */
 export function restoreDependenciesChoices(
@@ -116,5 +167,6 @@ export function restoreDependenciesChoices(
     text: state.text,
     page: state.page,
     selected: selected < 0 ? undefined : selected,
+    selectedColumns: restoredColumns(data, state.columns),
   };
 }

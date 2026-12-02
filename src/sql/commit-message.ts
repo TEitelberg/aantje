@@ -2,7 +2,6 @@
 // (`ducklake_snapshot_changes`); `set_commit_message` sets them for the transaction that it runs in, before or after
 // its writes, and a call outside a transaction sets nothing (checked with DuckDB 2.0 and its ducklake extension).
 import { quoteLiteral } from '../catalog/ddl';
-import type { ConnectionProfile } from '../connections/profile';
 import { LAKE } from '../data/attach';
 import { withoutInvisible } from '../markdown';
 import type { TransactionState } from './session';
@@ -31,10 +30,13 @@ export function commitMessageLine(suggestion: string): string {
  * The author of a commit message: the setting `aantje.commitAuthor`, else the user of a PostgreSQL connection (for an
  * Entra login that is the UPN), else none.
  */
-export function commitAuthorOf(setting: string, profile: ConnectionProfile): string | null {
+export function commitAuthorOf(
+  setting: string,
+  profile: { readonly kind: string; readonly user?: string },
+): string | null {
   const own = setting.trim();
   if (own !== '') return own;
-  return profile.kind === 'postgres' ? profile.user : null;
+  return profile.kind === 'postgres' ? (profile.user ?? null) : null;
 }
 
 const STARTS = new Set(['BEGIN', 'START']);
@@ -51,24 +53,40 @@ export function commits(keyword: string): boolean {
   return COMMITS.has(keyword);
 }
 
+// The statements that write their own commit entry: a PRAGMA of an optional module that changes the lake (#155) sets the
+// message and the author of its snapshot itself, and a message of aantje in the same transaction would replace both.
+const OWN_MESSAGE = new Set(['PRAGMA']);
+
+/** A statement as the commit message judges it: its first keyword, and whether it may change the catalog. */
+interface Judged {
+  readonly keyword: string;
+  readonly changesCatalog: boolean;
+}
+
+/** Whether a statement takes the commit message of its run: it may change the catalog and writes no entry of its own. */
+export function takesMessage({ keyword, changesCatalog }: Judged): boolean {
+  return changesCatalog && !OWN_MESSAGE.has(keyword);
+}
+
 /**
  * Whether a run of the statements commits a change, so that it asks for a message: a statement that may change the
  * catalog outside a transaction (it commits itself), or the COMMIT of a transaction in which one ran. `start` is the
  * state of the session before the run; a statement that fails is not foreseen.
  */
 export function commitsChange(
-  statements: readonly { readonly keyword: string; readonly changesCatalog: boolean }[],
+  statements: readonly Judged[],
   start: { readonly inTransaction: TransactionState; readonly changed: boolean },
 ): boolean {
   let open = start.inTransaction;
   let changed = start.changed;
-  for (const { keyword, changesCatalog } of statements) {
+  for (const statement of statements) {
+    const { keyword } = statement;
     if (STARTS.has(keyword)) {
       if (open === 'none') [open, changed] = ['open', false];
     } else if (COMMITS.has(keyword) || ROLLS_BACK.has(keyword)) {
       if (COMMITS.has(keyword) && open === 'open' && changed) return true;
       [open, changed] = ['none', false];
-    } else if (changesCatalog) {
+    } else if (takesMessage(statement)) {
       if (open === 'none') return true;
       changed = true;
     }

@@ -34,7 +34,9 @@ export function createTrustStore(state: vscode.Memento, log: Pick<Logger, 'warn'
 }
 
 /** The modal question before views are resolved. */
-export function confirmViews(trust: ViewTrustStore): (profile: ConnectionProfile) => Promise<void> {
+export function confirmViews(
+  trust: ViewTrustStore,
+): (profile: ConnectionProfile, asker?: string) => Promise<void> {
   return viewConfirmation({
     trust,
     ask: async ({ message, detail, accept }) =>

@@ -8,7 +8,7 @@ The channel is called **aantje**: open the Output panel and pick it in the drop-
 
 - A new channel starts at the editor's log level, normally Info. aantje writes `info`, `warn` and `error` lines only. Change the level with _Developer: Set Log Level..._ (pick _aantje_).
 - `info` marks milestones such as "connected", `warn` a problem aantje recovered from, `error` a failure.
-- The channel is also a file, `aantje.log`, in a folder `teitelberg.aantje` below the `logs` directory of the user data directory. In code-server that is `~/.local/share/code-server/logs/` by default, with a timestamped subfolder per server start. Find it with `find <user-data-dir>/logs -path '*/teitelberg.aantje/aantje.log'`.
+- The channel is also a file, `aantje.log`, in a folder `teitelberg.aantje-dev` below the `logs` directory of the user data directory. In code-server that is `~/.local/share/code-server/logs/` by default, with a timestamped subfolder per server start. Find it with `find <user-data-dir>/logs -path '*/teitelberg.aantje-dev/aantje.log'`.
 
 The channel works the same in desktop VS Code and in code-server.
 

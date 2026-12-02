@@ -9,6 +9,7 @@ import { summaryOf, tableLine } from './status';
 import type { IcebergTargetStore } from './store';
 import { targetPlace } from './target';
 import type { IcebergTarget } from './target';
+import type { FactsReader } from './facts';
 
 /** One row of the tree: a target that a connection was copied to. */
 export interface IcebergRow {
@@ -45,6 +46,8 @@ export class IcebergStatuses {
       readonly copies: Pick<IcebergCopies, 'list'>;
       readonly reader: (connectionId: string) => CatalogReader | undefined;
       readonly log: Pick<Logger, 'warn'>;
+      /** Reads the Iceberg side of a check (`readIcebergFacts` of `facts.ts`). */
+      readonly facts: FactsReader;
     },
   ) {}
 
@@ -110,6 +113,7 @@ export class IcebergStatuses {
             records,
             target,
             secret: await this.deps.targets.secret(target),
+            facts: this.deps.facts,
           });
           this.settle(key, run, { state: 'done', check });
         } catch (error) {
@@ -134,6 +138,7 @@ export class IcebergStatuses {
         records: copy.records,
         target: copy.target,
         secret: await this.deps.targets.secret(copy.target),
+        facts: this.deps.facts,
       });
       this.settle(key, run, { state: 'done', check });
       return check;

@@ -241,8 +241,23 @@ export function snapshotTooltip(snapshot: SnapshotInfo): string {
   );
 }
 
-export function snapshotsFolderTooltip(truncated: boolean): string | undefined {
-  return truncated ? 'Only the newest snapshots are listed.' : undefined;
+/** What the Snapshots folder lists, when it is not simply every snapshot: the newest of how many, or all of them. */
+export function snapshotsFolderText(
+  limit: number | 'all',
+  total: number | undefined,
+): { readonly description?: string; readonly tooltip?: string } {
+  if (limit === 'all') {
+    return {
+      ...(total === undefined ? {} : { description: `all ${count(total)}` }),
+      tooltip:
+        'All snapshots are listed. Refresh lists only the newest again, as many as the setting `aantje.explorer.snapshotLimit` says.',
+    };
+  }
+  if (total === undefined || total <= limit) return {};
+  return {
+    description: `newest ${count(limit)} of ${count(total)}`,
+    tooltip: `The newest ${count(limit)} snapshots are listed (setting \`aantje.explorer.snapshotLimit\`). **Show All Snapshots** lists all ${count(total)}.`,
+  };
 }
 
 function snapshotFacts(
@@ -350,17 +365,6 @@ function list(items: readonly string[]): string {
 
 export const FILES_TOOLTIP =
   'The storage of the lake, read-only. Lists what the storage shows to the sign-in of the connection, without the data files of the lake.';
-
-/** A file: its size and the time of its last change (local time), as far as the storage gives them. */
-export function fileDescription(entry: FileEntry): string {
-  const parts = [
-    ...(entry.size === undefined ? [] : [formatBytes(entry.size)]),
-    ...(entry.modified === undefined
-      ? []
-      : [`${localDay(new Date(entry.modified))} ${localTime(new Date(entry.modified))}`]),
-  ];
-  return parts.join(' · ');
-}
 
 /** The path as code, then the size in bytes and the time of the last change in UTC. */
 export function fileTooltip(entry: FileEntry): string {

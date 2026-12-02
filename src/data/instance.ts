@@ -18,7 +18,7 @@ export const MEMORY_LIMIT = '2GiB';
  * default S3 endpoint at a local fake); the fixed options win over it, and nothing in the product passes it.
  */
 export function instanceOptions(
-  access: DataAccess,
+  access: Pick<DataAccess, 'extensionDirectory'>,
   extra: Readonly<Record<string, string>> = {},
 ): Record<string, string> & { temp_directory: string } {
   const temp_directory = join(tmpdir(), `aantje-duckdb-${randomUUID()}`);

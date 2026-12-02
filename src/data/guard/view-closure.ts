@@ -1,30 +1,33 @@
 import { foldIdentifier, sameIdentifier } from '../../catalog/ddl';
+import { isQuackFunction } from '../../duckdb/quack';
+import { FILE_FUNCTION_PREFIXES } from '../../optional/sql';
+import { changesLake, READ_ONLY_FUNCTIONS } from '../../sql/ducklake';
+import { writingFunction } from '../../sql/statement-kind';
 import { LAKE } from '../attach';
 import { engineVersionQuery, lakeFunctionsQuery, macrosQuery, METADATA, viewsQuery } from './queries';
 import type { Rows } from './queries';
 
-// Read-only DuckLake functions. Any other `ducklake_` function can change the lake or delete files
-// (`ducklake_cleanup_old_files` does, even on a read-only attach); the configuration lock does not stop that.
-const READ_ONLY_FUNCTIONS: ReadonlySet<string> = new Set([
-  'ducklake_snapshots',
-  'ducklake_current_snapshot',
-  'ducklake_last_committed_snapshot',
-  'ducklake_options',
-  'ducklake_settings',
-  'ducklake_table_info',
-  'ducklake_list_files',
-  'ducklake_table_insertions',
-  'ducklake_table_deletions',
-  'ducklake_table_changes',
-  'ducklake_scan',
-]);
-
-// Run SQL assembled while the view runs, which no check of the stored text can see.
-const DYNAMIC_SQL_FUNCTIONS: ReadonlySet<string> = new Set([
+/**
+ * The functions that run SQL or bind a relation by a text that is assembled while the statement runs (`query_table`
+ * takes any constant expression), which no check of the text can see; a view and a statement of the MCP tools may not
+ * call one. `pragma_table_info` and `pragma_show` bind the relation that their text names, a view over a file among them,
+ * and read the file for its columns. `histogram` and `histogram_values` are macros of the engine that call `query_table`
+ * with their first argument; `sql-function-state.test.ts` finds every other macro of the engine that reaches one of the
+ * others.
+ */
+export const DYNAMIC_SQL_FUNCTIONS: ReadonlySet<string> = new Set([
   'query',
   'query_table',
   'json_execute_serialized_sql',
+  'histogram',
+  'histogram_values',
+  'pragma_table_info',
+  'pragma_show',
 ]);
+
+// The two functions of the list that give the columns of a relation, which `DESCRIBE <relation>` gives too, with the name in
+// the statement where the check reads it.
+const DESCRIBING_FUNCTIONS: ReadonlySet<string> = new Set(['pragma_table_info', 'pragma_show']);
 
 const CHECKPOINT_FUNCTIONS: ReadonlySet<string> = new Set(['checkpoint', 'force_checkpoint']);
 
@@ -80,37 +83,58 @@ const SYSTEM_CATALOGS: ReadonlySet<string> = new Set(['system', 'pg_catalog', 'i
 
 // The reason a view may not call the function; undefined when it may. A macro of the lake with the name of a
 // maintenance function does not make the call harmless: the built-in function of the catalog wins over the macro.
-function forbiddenBecause(name: string, maintenance: ReadonlySet<string>): string | undefined {
-  if ((name.startsWith('ducklake_') && !READ_ONLY_FUNCTIONS.has(name)) || maintenance.has(name)) {
+// What a statement of the MCP tools may not call, a view may not call either (`writingFunction`): the lock of the
+// configuration stops `enable_profiling` in the preview, but the session of the tools has none.
+export function forbiddenBecause(
+  name: string,
+  maintenance: ReadonlySet<string>,
+  tableFunction = true,
+): string | undefined {
+  if (changesLake(name) || maintenance.has(name)) {
     return 'which can change the lake or delete its files';
   }
   if (CHECKPOINT_FUNCTIONS.has(name)) {
     return 'which runs maintenance on the lake';
   }
-  if (DYNAMIC_SQL_FUNCTIONS.has(name)) {
-    return 'which runs SQL that is assembled while the view runs, so it cannot be checked beforehand';
+  // They are table functions and table macros: an aggregate of the same name (`histogram`) binds no relation.
+  if (tableFunction && DYNAMIC_SQL_FUNCTIONS.has(name)) {
+    const because =
+      'whose relation or SQL is given by a text that is not known before it runs, so it cannot be checked beforehand';
+    return DESCRIBING_FUNCTIONS.has(name)
+      ? `${because} (SELECT * FROM (DESCRIBE <relation>) gives the columns of a relation by its name)`
+      : because;
   }
   // `quack_query` runs any SQL on a Quack server, with the token of the user who previews the view.
-  if (name.startsWith('quack_')) {
+  if (isQuackFunction(name)) {
     return 'which talks to a Quack server and can run any SQL there with your token';
+  }
+  if (writingFunction(name)) {
+    return 'which changes a setting of the session, makes the engine write a file or changes a database';
   }
   return undefined;
 }
 
 interface Definition {
-  readonly kind: 'view' | 'macro';
+  /** `statement` is the statement of a tool, the root of its closure: a view without a name. */
+  readonly kind: 'view' | 'macro' | 'statement';
   readonly schema: string;
   readonly name: string;
   /** Result of `json_serialize_sql`. */
   readonly ast: string | null;
+  /** A view read at every version: the views it reads bind at the version that it is read at, so they are read at every one too. */
+  readonly everyVersion?: boolean;
 }
 
 // Functions a stored statement calls and tables or views it reads, by lower-case name.
 interface Uses {
   readonly calls: Set<string>;
+  /** The functions that are called as a table function (`FROM f(...)`), which is how `query_table` and the like bind. */
+  readonly tableCalls: Set<string>;
   /** Calls that name a catalog or schema (`lake.main.f`), as lower-case name paths, schema and catalog first. */
   readonly qualified: Set<readonly string[]>;
   readonly relations: Set<string>;
+  /** The relations that are read `AT (VERSION => n)` or `AT (TIMESTAMP => t)`: any version of them may bind. */
+  readonly versioned: Set<string>;
   /** References that reach a catalog other than the lake (`__ducklake_metadata_lake`, `memory`, ...), as shown. */
   readonly foreign: Set<string>;
 }
@@ -129,7 +153,14 @@ function usesOf(ast: string | null): Uses | undefined {
   if (root?.error !== false || !Array.isArray(statements) || statements.length !== 1) {
     return undefined;
   }
-  const uses: Uses = { calls: new Set(), qualified: new Set(), relations: new Set(), foreign: new Set() };
+  const uses: Uses = {
+    calls: new Set(),
+    tableCalls: new Set(),
+    qualified: new Set(),
+    relations: new Set(),
+    versioned: new Set(),
+    foreign: new Set(),
+  };
   const consider = (catalog: unknown, schema: unknown): void => {
     const foreign = foreignCatalog(
       typeof catalog === 'string' ? catalog : '',
@@ -154,9 +185,19 @@ function usesOf(ast: string | null): Uses | undefined {
         }
         consider(fields.catalog, fields.schema);
       }
+      if (fields.type === 'TABLE_FUNCTION') {
+        const called = (fields.function as { function_name?: unknown } | null)?.function_name;
+        if (typeof called === 'string') uses.tableCalls.add(foldIdentifier(called));
+      }
       if (fields.type === 'BASE_TABLE' && typeof fields.table_name === 'string') {
         uses.relations.add(foldIdentifier(fields.table_name));
+        if (fields.at_clause) uses.versioned.add(foldIdentifier(fields.table_name));
         consider(fields.catalog_name, fields.schema_name);
+      }
+      // `SHOW name` holds the name only here, in no BASE_TABLE, and DuckDB binds a relation of that name before a setting; a
+      // qualified name has its BASE_TABLE too, which carries the catalog.
+      if (fields.type === 'SHOW_REF' && typeof fields.table_name === 'string' && fields.table_name !== '') {
+        uses.relations.add(foldIdentifier(fields.table_name));
       }
       Object.values(fields).forEach(walk);
     }
@@ -195,131 +236,227 @@ function qualifiedProblem(path: readonly string[], macros: ReadonlySet<string>):
   return 'which is reached through a catalog or schema name and may maintain the lake';
 }
 
+// The table functions of the modules that read a dataset by its path, by the start of their name. The files that DuckDB
+// reads are refused by the engine itself in the sessions of the tools (`restrictFiles`, #458); a module reads by its own
+// means, which the setting does not reach, so these stay a list.
+const readsFile = (name: string): boolean => FILE_FUNCTION_PREFIXES.some((start) => name.startsWith(start));
+
 interface Problem {
   readonly definition: Definition;
   readonly reason: string;
 }
 
 interface Closure {
+  /** The closure holds a view or a macro of the lake besides the statement it started from: SQL stored in the catalog, which the trust in views is asked for. */
+  readonly bound: boolean;
   readonly problem?: Problem;
   /** The folded names of every relation the views and macros of the closure read; tables among them are checked next. */
   readonly relations: ReadonlySet<string>;
+  /** The table functions of the modules that read a dataset by its path, which the statement, its views and its macros call. */
+  readonly files: ReadonlySet<string>;
 }
 
-// The definitions of one kind visible at `at` with one of the folded `names`; none when nothing is asked for.
+// The definitions of the kinds at the snapshot `at` with one of the folded `names`, and every version of the views named
+// in `every`, in one read; none when nothing is asked for.
 async function definitions(
   rows: Rows,
   at: string,
-  kind: Definition['kind'],
+  kinds: readonly ('view' | 'macro')[],
   names: ReadonlySet<string>,
+  every: ReadonlySet<string> = new Set(),
 ): Promise<Definition[]> {
-  if (names.size === 0) {
+  if (names.size === 0 && every.size === 0) {
     return [];
   }
-  const result =
-    kind === 'view'
-      ? await rows(viewsQuery(at, names))
-      : await rows(macrosQuery(at, names)).catch((cause: unknown) => {
-          // Older DuckLake versions have no macros.
-          if (/ducklake_macro/.test(String(cause)) && /does not exist/i.test(String(cause))) {
-            return [];
-          }
-          throw cause;
-        });
-  return result.map(([, schema, name, ast]) => ({
-    kind,
+  const read = (wanted: readonly ('view' | 'macro')[]): Promise<readonly (readonly unknown[])[]> =>
+    rows(
+      wanted
+        .map((kind) => (kind === 'view' ? viewsQuery(at, names, every) : macrosQuery(at, names)))
+        .join(' UNION ALL '),
+    );
+  const result = await read(kinds).catch((cause: unknown) => {
+    // Older DuckLake versions have no macros.
+    if (/ducklake_macro/.test(String(cause)) && /does not exist/i.test(String(cause))) {
+      const rest = kinds.filter((kind) => kind !== 'macro');
+      return rest.length === 0 ? [] : read(rest);
+    }
+    throw cause;
+  });
+  return result.map(([kind, schema, name, ast]) => ({
+    kind: kind === 'macro' ? 'macro' : 'view',
     schema: String(schema),
     name: String(name),
     ast: typeof ast === 'string' ? ast : null,
+    everyVersion: kind !== 'macro' && every.has(foldIdentifier(String(name))),
   }));
 }
 
-// Follows the views and macros the start view names, breadth first, fetching from the catalog only the definitions
+// Where a closure starts: the one view that the preview reads, or a statement of the MCP tools, given as the result of
+// `json_serialize_sql` for it.
+type Start = { readonly schema: string; readonly name: string } | { readonly statement: string | null };
+
+// The first level of the closure. A view of the preview is found in its schema; the views of the same name in other
+// schemas are spare, followed only once a definition names them, as any other view.
+async function startOf(rows: Rows, at: string, start: Start) {
+  if ('statement' in start) {
+    const root: Definition = { kind: 'statement', schema: '', name: '', ast: start.statement };
+    return { view: undefined, level: [root], spare: [] as Definition[] };
+  }
+  const view = foldIdentifier(start.name);
+  const named = await definitions(rows, at, ['view'], new Set([view]));
+  const here = (definition: Definition): boolean => sameIdentifier(definition.schema, start.schema);
+  return { view, level: named.filter(here), spare: named.filter((definition) => !here(definition)) };
+}
+
+const NO_NAMES: ReadonlySet<string> = new Set();
+
+// What `SHOW`, `SHOW ALL`, `SHOW ALL TABLES` and `DESCRIBE` without a name show (a `SHOW_REF` over this name): the columns of
+// every table and view, for which DuckDB binds every view of the lake without a name in the statement. A view over a file
+// reads the file then, and one over a URL makes a request.
+const EVERY_RELATION = '__show_tables_expanded';
+
+// Why DuckDB gave no tree for a statement: its own message, as the engine says it (the error of a syntax error), or that
+// of a statement that it cannot serialize, which is a PIVOT without the list of its IN clause. The position that the
+// serializer gives is a byte offset, which is no character count for a text with other than ASCII letters before it, so it
+// is left out.
+function serializerError(ast: string | null): string {
+  let error: { error_type?: unknown; error_message?: unknown } = {};
+  try {
+    error = (JSON.parse(ast ?? 'null') as typeof error | null) ?? {};
+  } catch {
+    // No answer at all: the generic reason below.
+  }
+  const message = typeof error.error_message === 'string' ? error.error_message : undefined;
+  if (message === undefined) return 'DuckDB gave no tree of it that can be checked';
+  if (/Only SELECT statements can be serialized/.test(message)) {
+    return 'DuckDB cannot read it into a tree that can be checked (a PIVOT needs the list of its IN clause)';
+  }
+  const type =
+    typeof error.error_type === 'string'
+      ? `${error.error_type[0]?.toUpperCase()}${error.error_type.slice(1)} Error: `
+      : '';
+  return `${type}${message}`;
+}
+
+// The reason a definition may not run, from what its SQL reaches and calls; undefined when nothing in it is refused. A
+// statement is judged for its calls only, not for the catalogs it reaches or the way it names a function.
+function refusedBecause(
+  definition: Definition,
+  uses: Uses | undefined,
+  maintained: ReadonlySet<string> | undefined,
+): string | undefined {
+  const root = definition.kind === 'statement';
+  if (!uses) {
+    return root ? serializerError(definition.ast) : 'its SQL cannot be parsed into a single SELECT statement';
+  }
+  if (uses.relations.has(EVERY_RELATION)) {
+    return `${root ? 'it' : 'its SQL'} lists the columns of every table and view (SHOW, SHOW ALL, SHOW ALL TABLES, DESCRIBE without a name), which binds every view of the lake without naming one; SELECT * FROM (SHOW TABLES) lists the names, and SELECT * FROM (DESCRIBE <relation>) the columns of one relation`;
+  }
+  const [foreign] = uses.foreign;
+  if (foreign !== undefined && !root) {
+    return `its SQL reaches the catalog ${JSON.stringify(foreign.slice(0, 80))}, which is not the lake (a relation or function of another catalog is not inspected and may change the lake or read a server)`;
+  }
+  for (const call of uses.calls) {
+    const because = forbiddenBecause(
+      call,
+      root ? NO_NAMES : (maintained ?? NO_NAMES),
+      uses.tableCalls.has(call),
+    );
+    if (because) return `${root ? 'it' : 'its SQL'} calls ${JSON.stringify(call.slice(0, 80))}, ${because}`;
+  }
+  return undefined;
+}
+
+// The names that the next level asks the catalog for, as relations and as functions alike (views and macros are read
+// together), and those read `AT`, of which every version is read; each name once.
+interface Wanted {
+  readonly requested: Set<string>;
+  readonly requestedEvery: Set<string>;
+  readonly names: Set<string>;
+  readonly every: Set<string>;
+}
+
+function want(uses: Uses, wanted: Wanted, everyVersion = false): void {
+  const ask = (name: string, asked: Set<string>, into: Set<string>): void => {
+    if (!asked.has(name)) {
+      asked.add(name);
+      into.add(name);
+    }
+  };
+  uses.calls.forEach((call) => ask(call, wanted.requested, wanted.names));
+  for (const relation of uses.relations) {
+    if (everyVersion || uses.versioned.has(relation)) ask(relation, wanted.requestedEvery, wanted.every);
+    else ask(relation, wanted.requested, wanted.names);
+  }
+}
+
+// The reason a qualified call of a view or macro is refused, once the macros they may name are known.
+function qualifiedRefusal(
+  parsed: readonly { definition: Definition; uses: Uses }[],
+  macros: ReadonlySet<string>,
+): Problem | undefined {
+  for (const { definition, uses } of parsed) {
+    if (definition.kind === 'statement') continue;
+    for (const path of uses.qualified) {
+      const because = qualifiedProblem(path, macros);
+      if (because) {
+        return {
+          definition,
+          reason: `its SQL calls ${JSON.stringify(path.join('.').slice(0, 80))}, ${because}`,
+        };
+      }
+    }
+  }
+  return undefined;
+}
+
+// Follows the views and macros the start names, breadth first, fetching from the catalog only the definitions
 // that the current level names (by folded name, in every schema), until the closure is complete: a lake with
-// thousands of views costs as much as the few the view reaches. Returns the first definition that cannot be checked or
-// calls a forbidden function, and the relations the closure reads.
+// thousands of views costs as much as the few the view reaches; of a view that is read `AT` every version is read.
+// Returns the first definition that cannot be checked or calls a forbidden function, and the relations the closure
+// reads. `maintenance` is asked for once, when the first view or macro is read.
 export async function closureOf(
   rows: Rows,
   at: string,
-  start: { readonly schema: string; readonly name: string },
-  maintenance: ReadonlySet<string>,
+  start: Start,
+  maintenance: () => Promise<ReadonlySet<string>>,
 ): Promise<Closure> {
   const relations = new Set<string>();
-  const requestedViews = new Set([foldIdentifier(start.name)]);
-  const requestedMacros = new Set<string>();
+  const files = new Set<string>();
+  const { view: viewName, level: first, spare } = await startOf(rows, at, start);
+  let level = first;
+  const wanted: Wanted = {
+    requested: new Set(viewName === undefined ? [] : [viewName]),
+    requestedEvery: new Set(),
+    names: new Set(),
+    every: new Set(),
+  };
   const macros = new Set<string>();
-  const named = await definitions(rows, at, 'view', requestedViews);
-  let level = named.filter((definition) => sameIdentifier(definition.schema, start.schema));
-  // Same-named views of other schemas are followed only once a definition names them, as any other view.
-  const spare = named.filter((definition) => !sameIdentifier(definition.schema, start.schema));
+  let bound = false;
+  let maintained: ReadonlySet<string> | undefined;
   while (level.length > 0) {
+    bound ||= level.some(({ kind }) => kind !== 'statement');
+    if (level.some(({ kind }) => kind !== 'statement')) maintained ??= await maintenance();
     const parsed: { definition: Definition; uses: Uses }[] = [];
-    const wantedViews = new Set<string>();
-    const wantedMacros = new Set<string>();
     const next: Definition[] = [];
+    wanted.names.clear();
+    wanted.every.clear();
     for (const definition of level) {
       const uses = usesOf(definition.ast);
-      if (!uses) {
-        return {
-          problem: { definition, reason: 'its SQL cannot be parsed into a single SELECT statement' },
-          relations,
-        };
-      }
-      const [foreign] = uses.foreign;
-      if (foreign !== undefined) {
-        return {
-          problem: {
-            definition,
-            reason: `its SQL reaches the catalog ${JSON.stringify(foreign.slice(0, 80))}, which is not the lake (a relation or function of another catalog is not inspected and may change the lake or read a server)`,
-          },
-          relations,
-        };
-      }
-      for (const call of uses.calls) {
-        const because = forbiddenBecause(call, maintenance);
-        if (because) {
-          return {
-            problem: { definition, reason: `its SQL calls ${JSON.stringify(call.slice(0, 80))}, ${because}` },
-            relations,
-          };
-        }
-        if (!requestedMacros.has(call)) {
-          requestedMacros.add(call);
-          wantedMacros.add(call);
-        }
-      }
-      for (const relation of uses.relations) {
-        relations.add(relation);
-        if (!requestedViews.has(relation)) {
-          requestedViews.add(relation);
-          wantedViews.add(relation);
-        }
-      }
-      if (uses.relations.has(foldIdentifier(start.name))) {
-        next.push(...spare.splice(0));
-      }
+      const reason = refusedBecause(definition, uses, maintained);
+      if (reason || !uses) return { problem: { definition, reason: reason ?? '' }, bound, relations, files };
+      uses.relations.forEach((relation) => relations.add(relation));
+      uses.calls.forEach((call) => readsFile(call) && files.add(call));
+      want(uses, wanted, definition.everyVersion);
+      if (viewName !== undefined && uses.relations.has(viewName)) next.push(...spare.splice(0));
       parsed.push({ definition, uses });
     }
-    next.push(...(await definitions(rows, at, 'view', wantedViews)));
-    const found = await definitions(rows, at, 'macro', wantedMacros);
-    found.forEach((macro) => macros.add(foldIdentifier(macro.name)));
+    const found = await definitions(rows, at, ['view', 'macro'], wanted.names, wanted.every);
+    for (const { kind, name } of found) if (kind === 'macro') macros.add(foldIdentifier(name));
     next.push(...found);
-    // The qualified calls of this level are judged once the macros they may name are known.
-    for (const { definition, uses } of parsed) {
-      for (const path of uses.qualified) {
-        const because = qualifiedProblem(path, macros);
-        if (because) {
-          return {
-            problem: {
-              definition,
-              reason: `its SQL calls ${JSON.stringify(path.join('.').slice(0, 80))}, ${because}`,
-            },
-            relations,
-          };
-        }
-      }
-    }
+    const problem = qualifiedRefusal(parsed, macros);
+    if (problem) return { problem, bound, relations, files };
     level = next;
   }
-  return { relations };
+  return { bound, relations, files };
 }

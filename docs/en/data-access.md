@@ -25,7 +25,7 @@ Values arrive JSON-safe. `BIGINT`, `HUGEINT`, `UBIGINT` and `DECIMAL` are text s
 ### Time limits and cancel
 
 - Installing and loading the extensions has its own limit of 5 minutes (about 40 MB on first use). No setting changes it.
-- `aantje.queryTimeoutSeconds` starts after that and covers secrets, attach and query. Without it there is no limit. Export is limited only up to the attach ([Export](#export)).
+- `aantje.queryTimeoutSeconds` starts after that and covers secrets, attach and query. It is 30 seconds when the setting is missing, 0, negative or not a number, and a value above 86400 (one day) counts as 86400; the limit cannot be switched off. Export is limited only up to the attach ([Export](#export)).
 - `TIMEOUT` and `ABORTED` release the caller at once and interrupt the statement. A statement blocked in the network (unreachable S3 endpoint) cannot be interrupted: the call ends on time, but the engine stays open until DuckDB's own network timeout (about 90 seconds) and closes then.
 
 ## Changes between snapshots
@@ -114,7 +114,7 @@ A profile without `storage` works as before. It uses the machine settings and th
 
 | Setting                            | Meaning                                                                                               |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `aantje.queryTimeoutSeconds`       | Time limit of the attach and the query (see above)                                                    |
+| `aantje.queryTimeoutSeconds`       | Time limit of the attach and the query, 30 seconds by default (see above)                             |
 | `aantje.s3.endpoint`               | `host:port` or `http(s)://host:port` of an S3-compatible store; empty means AWS. No scheme means TLS. |
 | `aantje.s3.region`                 | Region of the S3 secret, default `us-east-1`                                                          |
 | `aantje.s3.urlStyle`               | `path` (MinIO, most self-hosted stores) or `vhost`                                                    |
@@ -165,7 +165,7 @@ The full model is in [Security](security.md). In short:
 
 - Tables never execute catalog SQL. Reading a table reads only the Parquet files the catalog names, and only at the storage service of the connection, on this machine or below the data path.
 - Views execute catalog SQL, so only after trust. A trusted view must not call DuckLake maintenance functions (the names come from the engine's `duckdb_functions()`), `checkpoint`, functions that run assembled SQL or `quack_*` functions (`quack_query` runs any SQL on a Quack server with your token). Its definition is parsed with `json_serialize_sql` and nothing of it runs. A view that reaches another catalog (`memory`, `temp`, the metadata database) is refused. Names that differ only in ASCII case are refused as ambiguous.
-- Read-only: `READ_ONLY` attach, locked configuration, SQL built from quoted names. No user-typed SQL runs here. On a Quack catalog the attach is not read-only: DuckDB 2.0.0 accepts `READ_ONLY` on a Quack attach without enforcing it, and newer quack builds refuse it (`READ_ONLY is not currently supported for Quack databases`), so aantje attaches a Quack catalog without it. Only the server can refuse a write. DuckLake's maintenance functions can still delete files, which is why the guard refuses views that call them.
+- Read-only: `READ_ONLY` attach, locked configuration, SQL built from quoted names. No user-typed SQL runs here. On a Quack catalog the attach is not read-only: DuckDB 2.0.0 accepted `READ_ONLY` on a Quack attach without enforcing it, and DuckDB 2.0.1 refuses it (`READ_ONLY is not currently supported for Quack databases`), so aantje attaches a Quack catalog without it. Only the server can refuse a write. DuckLake's maintenance functions deleted files through a `READ_ONLY` attach until DuckDB 2.0.1 and still can on a Quack catalog, which has none, which is why the guard refuses views that call them.
 - Secrets exist only in `CREATE SECRET` statements in the memory of the private instance. They are not in the `ATTACH` string, in messages, in the webview data or in the notebook.
 - PostgreSQL TLS uses `verify-full`; there is no switch to accept an untrusted certificate. The engine ignores `NODE_EXTRA_CA_CERTS`. For a private CA, or a CA only in the Windows trust store, set `SSL_CERT_FILE` or `SSL_CERT_DIR` in the extension host environment. Quack TLS checks the system trust store or a pinned fingerprint ([Security](security.md#tls-for-quack)).
 - A catalog names its data files. A file on another server (`http(s)://`, `hf://`, `gs://`, `\\host\share`, a `file://` URL with a real host) that is not the origin of the data path or the storage service of the connection is refused before any request (`assertFilesStayHome`). Show Changes checks the files of the whole range. A trusted view is refused when a lake table it reads has such a file. A catalog from an untrusted source can still make a read open any Parquet file on this machine or in a bucket the sign-in reaches, and the catalog's own `data_path` is followed. Use catalogs you trust.

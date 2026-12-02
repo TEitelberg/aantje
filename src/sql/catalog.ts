@@ -20,6 +20,18 @@ export type SqlEntry =
 /** The schema that unqualified names belong to once the lake is the current catalog. */
 export const DEFAULT_SCHEMA = 'main';
 
+/**
+ * A catalog of an optional module that is attached to the sessions of the connection besides the lake
+ * (`alias.schema.table`): its names are offered by completion. It knows no columns.
+ */
+export interface ForeignCatalog {
+  /** The attached name. */
+  readonly name: string;
+  /** What it is, for the detail of the item. */
+  readonly detail: string;
+  readonly schemas: readonly { readonly name: string; readonly tables: readonly string[] }[];
+}
+
 /** What the language service knows about the lake at one snapshot; `catalogOfReader` builds one from an explorer reader. */
 export interface SqlCatalog {
   /** The attached name of the lake, as in `lake.sales.orders`. */
@@ -45,6 +57,8 @@ export interface SqlCatalog {
   layout(schema: string, table: string): Promise<TableLayout>;
   /** The same lake at another snapshot. */
   at(snapshot: SnapshotId): SqlCatalog;
+  /** The catalogs of optional modules that the sessions of the connection have besides the lake. */
+  foreign?(): Promise<readonly ForeignCatalog[]>;
 }
 
 export interface TableLayout {

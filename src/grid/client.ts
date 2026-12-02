@@ -2,6 +2,7 @@
 // The script of the data grid and of the results page (`dist/grid-client.js`). It routes the messages of the extension:
 // `data` to the grid of a table preview (grid-view.ts), the results messages to the results page (results-page.ts).
 import { isObject, own } from '../guards';
+import { el } from '../shell/dom';
 import { createApp } from '../shell/page';
 import type { GridData } from '../data/types';
 import { gridView } from './grid-view';
@@ -11,13 +12,14 @@ import type { ResultTab } from './result-tab';
 import { fileStem } from './model';
 import {
   isGridData,
+  isGridHeading,
   isGridRequest,
   isPageSettings,
   isResultsMessage,
   isResultsUpdate,
   isSummaryState,
 } from './protocol';
-import type { PageSettings, WebviewMessage } from './protocol';
+import type { GridHeading, PageSettings, WebviewMessage } from './protocol';
 import { resultsPage } from './results-page';
 import type { ResultsPage } from './results-page';
 
@@ -51,26 +53,56 @@ function namePanel(panel: string | undefined): void {
 // The grid of the preview; the statistics of its columns and the requests of the extension go to it.
 let preview: ResultTab | undefined;
 
-/** `summary`: the extension computes the statistics of the columns of this grid (a table preview). */
-function show(data: GridData, summary: boolean): void {
+/**
+ * The header of a grid of changes (#161), as a report has it: the logo of aantje, which the extension writes on the
+ * body, the title and the line below it. The logo is decoration: the title says it.
+ */
+function gridHeader(heading: GridHeading): HTMLElement {
+  const titles = el('div', 'titles');
+  titles.append(el('h1', undefined, heading.title), el('p', 'subtitle', heading.subtitle));
+  const box = el('div', 'heading');
+  const logo = document.body.getAttribute('data-logo') ?? undefined;
+  if (logo !== undefined) {
+    const image = el('img', 'aantje-logo');
+    image.alt = '';
+    image.setAttribute('aria-hidden', 'true');
+    image.src = logo;
+    box.append(image);
+  }
+  box.append(titles);
+  const header = el('header', 'grid-header');
+  header.append(box);
+  return header;
+}
+
+/**
+ * `summary`: the extension computes the statistics of the columns of this grid (a table preview, or the rows of a
+ * grid of changes). `heading`: the header above it.
+ */
+function show(data: GridData, summary: boolean, heading: GridHeading | undefined): void {
   const grid = gridView(host, data, {
     persist: true,
     fileStem: fileStem(data.table),
     ...(summary ? { summarize: () => host.post({ type: 'summarize' }) } : {}),
   });
   preview = grid;
-  app.replaceChildren(...grid.elements);
+  app.replaceChildren(...(heading ? [gridHeader(heading)] : []), ...grid.elements);
   grid.placed();
+}
+
+/** The rows of a grid, with whether it has statistics and the header of a grid of changes. */
+function received(message: Record<string, unknown>): void {
+  const data = own(message, 'data');
+  if (!isGridData(data)) return;
+  const heading = own(message, 'heading');
+  show(data, own(message, 'summary') === true, isGridHeading(heading) ? heading : undefined);
 }
 
 let results: ResultsPage | undefined;
 window.addEventListener('message', (event: MessageEvent<unknown>) => {
   const message = event.data;
   if (isObject(message) && own(message, 'type') === 'data') {
-    const data = own(message, 'data');
-    if (isGridData(data)) {
-      show(data, own(message, 'summary') === true);
-    }
+    received(message);
   } else if (isObject(message) && own(message, 'type') === 'summary') {
     const state = own(message, 'state');
     if (isSummaryState(state)) {

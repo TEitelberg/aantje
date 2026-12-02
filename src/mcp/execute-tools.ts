@@ -29,7 +29,7 @@ const SQL = z.string().describe('Exactly one SQL statement.');
 const READS = { readOnlyHint: true, openWorldHint: true } as const;
 
 const RUNS =
-  'It runs the statement in a read-only session of aantje, not in a SQL editor, so on S3 or Azure it reads the data, and it takes as long as the statement does (aantje.queryTimeoutSeconds stops it). Only a statement that reads runs; a text with more than one statement is refused.';
+  'It runs the statement in a read-only session of aantje, not in a SQL editor, so on S3 or Azure it reads the data, and it takes as long as the statement does (aantje.queryTimeoutSeconds stops it). Only a statement that reads runs, and DESCRIBE, SUMMARIZE and SHOW run as SELECT * FROM (...), which the answer names in statement; a text with more than one statement is refused.';
 
 export function registerExecuteTools(server: McpServer, env: Env): void {
   server.registerTool(
@@ -48,38 +48,39 @@ export function registerExecuteTools(server: McpServer, env: Env): void {
       ),
   );
 
-  server.registerTool(
-    'explain_analyze',
-    {
-      title: 'Analyze a statement',
-      description: `Analysis of the SQL editor: EXPLAIN ANALYZE runs one statement to its end and returns the plan with time and rows per operator as JSON, and aantje's performance tips (sort order, file pruning, cache, spilling, maintenance of the scanned tables). ${RUNS}`,
-      inputSchema: z.object({ connection: CONNECTION, sql: SQL }),
-      outputSchema: ANALYZED,
-      annotations: READS,
-    },
-    (args, { signal }) =>
-      answer(env, { tool: 'explain_analyze', connection: args.connection, statement: args.sql }, async () =>
-        explainAnalyze(env, await openCatalog(env, args.connection), args.sql, signal),
-      ),
-  );
-
-  server.registerTool(
-    'profile',
-    {
-      title: 'Profile a statement',
-      description: `Statistics of the SQL editor: one statement with DuckDB's profiler. Returns the profile as JSON (latency, rows scanned, bytes read, peak memory, time and rows per operator) and aantje's performance tips, no rows. Like the SQL editor it reads at most aantje.sql.maxRows rows of the result; explain_analyze runs a statement to its end. ${RUNS}`,
-      inputSchema: z.object({ connection: CONNECTION, sql: SQL }),
-      outputSchema: PROFILED,
-      annotations: READS,
-    },
-    (args, { signal }) =>
-      answer(env, { tool: 'profile', connection: args.connection, statement: args.sql }, async () =>
-        profile(env, await openCatalog(env, args.connection), args.sql, signal),
-      ),
-  );
-
-  // Rows leave the machine only when the user allowed them; while the setting is 0 the tool does not exist.
+  // Values of the data leave the machine only when the user allowed rows: while the setting is 0 the tools that run a
+  // statement over the data do not exist, and they refuse to run once it is 0 during a session (#422).
   if (env.sampleRows() > 0) {
+    server.registerTool(
+      'explain_analyze',
+      {
+        title: 'Analyze a statement',
+        description: `Analysis of the SQL editor: EXPLAIN ANALYZE runs one statement to its end and returns the plan with time and rows per operator as JSON, and aantje's performance tips (sort order, file pruning, cache, spilling, maintenance of the scanned tables). Refused while aantje.mcp.maxRows is 0, because the counts and errors of a statement that runs tell values. ${RUNS}`,
+        inputSchema: z.object({ connection: CONNECTION, sql: SQL }),
+        outputSchema: ANALYZED,
+        annotations: READS,
+      },
+      (args, { signal }) =>
+        answer(env, { tool: 'explain_analyze', connection: args.connection, statement: args.sql }, async () =>
+          explainAnalyze(env, await openCatalog(env, args.connection), args.sql, signal),
+        ),
+    );
+
+    server.registerTool(
+      'profile',
+      {
+        title: 'Profile a statement',
+        description: `Statistics of the SQL editor: one statement with DuckDB's profiler. Returns the profile as JSON (latency, rows scanned, bytes read, peak memory, time and rows per operator) and aantje's performance tips, no rows. Refused while aantje.mcp.maxRows is 0, because the counts and errors of a statement that runs tell values. Like the SQL editor it reads at most aantje.sql.maxRows rows of the result; explain_analyze runs a statement to its end. ${RUNS}`,
+        inputSchema: z.object({ connection: CONNECTION, sql: SQL }),
+        outputSchema: PROFILED,
+        annotations: READS,
+      },
+      (args, { signal }) =>
+        answer(env, { tool: 'profile', connection: args.connection, statement: args.sql }, async () =>
+          profile(env, await openCatalog(env, args.connection), args.sql, signal),
+        ),
+    );
+
     server.registerTool(
       'sample_rows',
       {

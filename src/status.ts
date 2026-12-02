@@ -3,7 +3,13 @@ import type { ConnectionState } from './tree/refs';
 /** The tree's state of one connection, plus the name to show. */
 export interface StatusBarState extends ConnectionState {
   readonly connectionName: string;
+  /** The profile is read-only: the duck of the item has a padlock. */
+  readonly readOnly?: boolean;
 }
+
+/** The duck of a status bar item, with the padlock of the explorer icon in its bottom right corner for a read-only connection. */
+export const duckIcon = (readOnly: boolean | undefined): string =>
+  readOnly === true ? '$(aantje-duck-locked)' : '$(aantje-duck)';
 
 interface StatusBarContent {
   /** May contain codicons (`$(name)`). */
@@ -53,7 +59,7 @@ function connectedContent(name: string, state: StatusBarState): StatusBarContent
           `Pinned to snapshot @${state.snapshot}, not following the latest${latest}`,
         ];
   return {
-    text: [`$(aantje-duck) ${name}`, ...version, shown].join(' · '),
+    text: [`${duckIcon(state.readOnly)} ${name}`, ...version, shown].join(' · '),
     tooltip: `Select snapshot. ${tooltip}.`,
   };
 }

@@ -43,14 +43,7 @@ export function dataError(
       options,
     );
   }
-  if (phase === 'setup') {
-    const code = /authentication failed/i.test(message) ? 'AUTH_FAILED' : 'CONNECTION_FAILED';
-    // DuckDB suggests AUTOMATIC_MIGRATION, which a read-only attach cannot use.
-    const detail = /catalog version mismatch|Unsupported ducklake_version/i.test(message)
-      ? `${message.replace(/ To automatically migrate.*$/, '')} ${VERSION_HINT}`
-      : message;
-    return new AantjeError(code, `Cannot open the DuckLake to read table data: ${detail}`, options);
-  }
+  // A snapshot that is gone or never was: said as such also when the read of a table at it fails while the lake opens (#431).
   // `table_changes` answers for a range outside the catalog or the table's life.
   const missing = /No snapshot found at version (\d+)/.exec(message)?.[1];
   if (missing !== undefined) {
@@ -59,6 +52,14 @@ export function dataError(
       `Snapshot @${missing} does not exist in this catalog: it is newer than the latest snapshot or it expired.`,
       options,
     );
+  }
+  if (phase === 'setup') {
+    const code = /authentication failed/i.test(message) ? 'AUTH_FAILED' : 'CONNECTION_FAILED';
+    // DuckDB suggests AUTOMATIC_MIGRATION, which a read-only attach cannot use.
+    const detail = /catalog version mismatch|Unsupported ducklake_version/i.test(message)
+      ? `${message.replace(/ To automatically migrate.*$/, '')} ${VERSION_HINT}`
+      : message;
+    return new AantjeError(code, `Cannot open the DuckLake to read table data: ${detail}`, options);
   }
   const absent = /Table with name .* does not exist at version (\d+)/.exec(message)?.[1];
   if (absent !== undefined) {

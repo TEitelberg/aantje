@@ -12,9 +12,11 @@ import { markdownNull } from '../export/save.vscode';
 import { safeFileName } from './model';
 import { isOversizedTransfer, isWebviewMessage, MAX_TRANSFER_CHARS } from './protocol';
 import { GRID_CSS } from './style';
+import { summarizeLoaded } from './summary-engine';
 import type {
   CopyScope,
   ExtensionMessage,
+  GridHeading,
   MenuCopy,
   PageSettings,
   RowsFormat,
@@ -163,9 +165,23 @@ interface Entry {
   readonly id: string | undefined;
   data: GridData;
   ready: boolean;
-  /** Computes the statistics of the columns of a table preview; other grids have none. */
+  /** Computes the statistics of the columns of a table preview or of the rows of a grid of changes. */
   summarize?: (signal: AbortSignal) => Promise<ColumnSummary>;
   computing?: AbortController;
+  /** The header above a grid of changes, with the logo of aantje (#161). */
+  heading?: GridHeading;
+}
+
+/**
+ * The statistics of a grid of changes (#161): DuckDB computes them over its rows in an engine of its own, as for the
+ * loaded rows of a result; a grid without rows of changes has none unless it brings its own.
+ */
+function summarizeOf(
+  data: GridData,
+  summarize: ((signal: AbortSignal) => Promise<ColumnSummary>) | undefined,
+): ((signal: AbortSignal) => Promise<ColumnSummary>) | undefined {
+  if (summarize || data.rowKinds === undefined) return summarize;
+  return () => summarizeLoaded(data.columns, data.rows, 'changes');
 }
 
 /** One webview panel per key; showing the same key again updates and reveals the panel. */
@@ -177,19 +193,25 @@ export class GridPanels {
     private readonly deps: GridDeps,
   ) {}
 
-  /** `summarize`: the statistics of the columns of a table preview, which its header asks for. */
+  /**
+   * `summarize`: the statistics of the columns of a table preview, which its header asks for; a grid of changes has
+   * those of its rows. `heading`: the header of a grid of changes, with the logo of aantje (#161).
+   */
   show(
     key: string,
     title: string,
     data: GridData,
     summarize?: (signal: AbortSignal) => Promise<ColumnSummary>,
+    heading?: GridHeading,
   ): void {
+    const statistics = summarizeOf(data, summarize);
     const existing = this.entries.get(key);
     if (existing) {
       existing.panel.title = title;
       existing.panel.reveal();
       existing.data = data;
-      existing.summarize = summarize;
+      existing.summarize = statistics;
+      existing.heading = heading;
       existing.computing?.abort();
       post(existing);
       return;
@@ -200,9 +222,18 @@ export class GridPanels {
       script: 'grid-client.js',
       column: vscode.ViewColumn.Active,
       css: GRID_CSS,
+      // A grid with a header shows the logo of aantje in it.
+      ...(heading ? { media: true } : {}),
     });
     const id = this.deps.pages?.add((message) => void panel.webview.postMessage(message));
-    const entry: Entry = { panel, id, data, ready: false, ...(summarize ? { summarize } : {}) };
+    const entry: Entry = {
+      panel,
+      id,
+      data,
+      ready: false,
+      ...(statistics ? { summarize: statistics } : {}),
+      ...(heading ? { heading } : {}),
+    };
     this.entries.set(key, entry);
     receiveFrom(panel, this.deps, (message) => void this.handle(entry, message));
     panel.onDidDispose(() => {
@@ -268,6 +299,7 @@ export class GridPanels {
       case 'reveal':
       case 'openQuery':
       case 'openTipScript':
+      case 'resultAction':
       case 'chart':
       case 'aggregate':
         // Only the results panel has statements to go to, to open or to run again.
@@ -363,6 +395,7 @@ function post(entry: Entry): void {
       type: 'data',
       data: entry.data,
       ...(entry.summarize ? { summary: true } : {}),
+      ...(entry.heading ? { heading: entry.heading } : {}),
     };
     void entry.panel.webview.postMessage(message);
   }

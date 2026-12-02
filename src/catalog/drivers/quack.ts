@@ -33,7 +33,7 @@ const CLOSE_GRACE_MS = 3000;
 
 /**
  * The statements that attach the served catalog on a fresh in-memory DuckDB and lock the instance. The attach is not
- * read-only: DuckDB 2.0.0 accepts `READ_ONLY` for Quack without enforcing it, and newer quack builds refuse it. The
+ * read-only: DuckDB 2.0.0 accepted `READ_ONLY` for Quack without enforcing it, and DuckDB 2.0.1 refuses it. The
  * lock is the protection: the instance reaches this one server and nothing else, no file and no other extension,
  * whatever statement runs on it, and the reader sends fixed SELECTs only. Exported for its tests.
  */
@@ -63,8 +63,8 @@ export function quackSetup(options: QuackOptions): string[] {
 }
 
 /**
- * `sql` with every `?` replaced by its value as a SQL literal: the quack extension of DuckDB 2.0.0 loses the bound
- * parameters of a statement that reads its tables. The reader writes `?` only where a value goes, never inside a
+ * `sql` with every `?` replaced by its value as a SQL literal: the quack extension of DuckDB 2.0.0 and 2.0.1 loses the
+ * bound parameters of a statement that reads its tables. The reader writes `?` only where a value goes, never inside a
  * literal or a comment; the PostgreSQL driver numbers them the same way. Exported for its tests.
  */
 export function inlineParameters(sql: string, params: readonly Value[]): string {
