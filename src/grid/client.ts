@@ -3,6 +3,7 @@
 // `data` to the grid of a table preview (grid-view.ts), the results messages to the results page (results-page.ts).
 import { isObject, own } from '../guards';
 import { el } from '../shell/dom';
+import { pageLogo } from '../shell/logo';
 import { createApp } from '../shell/page';
 import type { GridData } from '../data/types';
 import { gridView } from './grid-view';
@@ -54,21 +55,15 @@ function namePanel(panel: string | undefined): void {
 let preview: ResultTab | undefined;
 
 /**
- * The header of a grid of changes (#161), as a report has it: the logo of aantje, which the extension writes on the
- * body, the title and the line below it. The logo is decoration: the title says it.
+ * The header of a grid of changes (#161), as a report has it: a copy of the logo of aantje, which the extension wrote
+ * into the page, the title and the line below it.
  */
 function gridHeader(heading: GridHeading): HTMLElement {
   const titles = el('div', 'titles');
   titles.append(el('h1', undefined, heading.title), el('p', 'subtitle', heading.subtitle));
   const box = el('div', 'heading');
-  const logo = document.body.getAttribute('data-logo') ?? undefined;
-  if (logo !== undefined) {
-    const image = el('img', 'aantje-logo');
-    image.alt = '';
-    image.setAttribute('aria-hidden', 'true');
-    image.src = logo;
-    box.append(image);
-  }
+  const logo = pageLogo();
+  if (logo) box.append(logo);
   box.append(titles);
   const header = el('header', 'grid-header');
   header.append(box);
