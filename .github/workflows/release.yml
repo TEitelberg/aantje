@@ -6,9 +6,12 @@ name: Release
 # packages are created. main is protected, so the version lives in the tag, never in a commit. A change that touches only
 # docker/ or .github/ is no release (start one by hand with the manual run).
 #
-# Open VSX gets a version only when the owner releases it on purpose: a pre-release on GitHub is turned into a release
-# (Releases, edit, remove the tick of "Set as a pre-release"). That event starts the last job, which publishes the four
-# packages of the release. A release that the workflow created itself could not start it, its token triggers no events.
+# Open VSX and the Visual Studio Marketplace get a version only when the owner releases it on purpose: a pre-release on
+# GitHub is turned into a release (Releases, edit, remove the tick of "Set as a pre-release"). That event starts the last
+# two jobs, which publish the four packages of the release, one job per registry. A release that the workflow created
+# itself could not start them, its token triggers no events. Open VSX takes the secret OVSX_PAT; the Marketplace takes
+# no secret: it trusts this workflow by a trusted publishing policy of the publisher teitelberg (owner TEitelberg,
+# repository aantje, workflow release.yml), and the job proves who it is with an OIDC token of GitHub.
 #
 # Only TEitelberg/aantje releases. The same file lives in the development repository, where every job is skipped.
 on:
@@ -160,3 +163,30 @@ jobs:
           for package in aantje-dev-*.vsix; do
             npx --yes ovsx@1.3.0 publish "$package" -p "$OVSX_PAT"
           done
+
+  marketplace:
+    if: github.repository == 'TEitelberg/aantje' && github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The OIDC token of GitHub (audience marketplace.visualstudio.com) that vsce exchanges for a short Marketplace token.
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Download the packages of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'aantje-dev-*.vsix'
+          count=$(ls aantje-dev-*.vsix | wc -l)
+          if [ "$count" -ne 4 ]; then
+            echo "::error::The release $TAG has $count packages instead of the four aantje-dev-<platform>-<version>.vsix."
+            exit 1
+          fi
+      - name: Publish to the Visual Studio Marketplace
+        # Trusted publishing: no secret. Without the policy on the Marketplace the token exchange fails, and vsce does not
+        # fall back to a token.
+        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath aantje-dev-*.vsix
