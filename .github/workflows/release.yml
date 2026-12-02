@@ -9,9 +9,10 @@ name: Release
 # Open VSX and the Visual Studio Marketplace get a version only when the owner releases it on purpose: a pre-release on
 # GitHub is turned into a release (Releases, edit, remove the tick of "Set as a pre-release"). That event starts the last
 # two jobs, which publish the four packages of the release, one job per registry. A release that the workflow created
-# itself could not start them, its token triggers no events. Open VSX takes the secret OVSX_PAT; the Marketplace takes
-# no secret: it trusts this workflow by a trusted publishing policy of the publisher teitelberg (owner TEitelberg,
-# repository aantje, workflow release.yml), and the job proves who it is with an OIDC token of GitHub.
+# itself could not start them, its token triggers no events. Neither registry takes a secret: both trust this workflow
+# by trusted publishing (the publisher teitelberg on the Marketplace, the namespace teitelberg with the extension
+# aantje-dev on Open VSX; owner TEitelberg, repository aantje, workflow release.yml, no environment), and each job proves
+# who it is with an OIDC token of GitHub.
 #
 # Only TEitelberg/aantje releases. The same file lives in the development repository, where every job is skipped.
 on:
@@ -137,6 +138,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # The OIDC token of GitHub that ovsx exchanges for a short Open VSX token.
+      id-token: write
     steps:
       - uses: actions/setup-node@v7
         with:
@@ -153,15 +156,11 @@ jobs:
             exit 1
           fi
       - name: Publish to Open VSX
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        # Trusted publishing: no secret, and none may be set here, since an OVSX_PAT would take precedence.
+        # --trusted-publishing makes ovsx fail when it gets no ID token, instead of trying without one.
         run: |
-          if [ -z "$OVSX_PAT" ]; then
-            echo "::error::The secret OVSX_PAT is not set."
-            exit 1
-          fi
           for package in aantje-dev-*.vsix; do
-            npx --yes ovsx@1.3.0 publish "$package" -p "$OVSX_PAT"
+            npx --yes ovsx@1.3.0 publish "$package" --trusted-publishing
           done
 
   marketplace:
