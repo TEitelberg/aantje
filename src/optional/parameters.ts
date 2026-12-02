@@ -1,5 +1,5 @@
 // The stand-in of the optional modules among the types of script parameters (#177): they add none. A module that turns the
-// value of a parameter into SQL by a service (a text into the vector that a model makes of it) adds a type of its own.
+// value of a parameter into SQL by asking a service adds a type of its own.
 
 /** A type of parameter that a module adds: the name in the header, `-- param: name | <name> | default`. */
 export interface ModuleParameterType {

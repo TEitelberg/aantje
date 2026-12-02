@@ -318,7 +318,7 @@ export class QueryEditors {
     );
     if (!answers) return undefined;
     this.memory.remember(editor.key, answers, defaultsOf(parameters));
-    // A type of a module may ask a service for its text (a model for a vector): it gets two minutes.
+    // A type of a module may ask a service for its text: it gets two minutes.
     const checked = await resolveRunParameters(parameters, answers, AbortSignal.timeout(120_000));
     if ('problem' in checked) {
       ui.info(checked.problem);

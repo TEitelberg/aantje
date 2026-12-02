@@ -20,8 +20,8 @@ export interface AppendTarget {
 
 /**
  * Appends rows to a table with DuckDB's appender, a data chunk at a time (#204). Nothing goes through SQL text, so a page
- * of vectors costs no parsing: 1024 vectors of 768 numbers take milliseconds, where the same numbers as literals take the
- * parser seconds. The values of a row follow the columns of the table; a row of another width is refused.
+ * of rows costs no parsing: 1024 rows with an ARRAY column of 768 numbers take milliseconds, where the same numbers as
+ * literals take the parser seconds. The values of a row follow the columns of the table; a row of another width is refused.
  */
 export async function appendRows(
   engine: Pick<Engine, 'DuckDBDataChunk' | 'arrayValue' | 'listValue' | 'DuckDBTypeId'>,

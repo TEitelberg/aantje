@@ -55,15 +55,6 @@
             "logo": "icons/polaris.png"
         },
         {
-            "id": "ollama",
-            "name": "Ollama",
-            "description": "An embedding service (profile ollama or ollama-gpu in .env). It shares the network of the workbench and listens there on http://127.0.0.1:11434; the model of OOG_OLLAMA_EMBED_MODEL (default nomic-embed-text) is pulled on the first start. Ollama has no web page of its own, so the tile has no link.",
-            "hint": "Inside the workbench only",
-            "icon": "spark",
-            "logo": "icons/ollama.svg",
-            "requires": "ollama"
-        },
-        {
             "id": "gitea",
             "name": "Gitea",
             "description": "Git server with LFS. The oog-workspace repository holds the notebooks; sign in with the Gitea admin account from .env.",

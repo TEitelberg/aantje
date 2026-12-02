@@ -162,8 +162,7 @@ docker compose down -v                 # remove everything, including all data v
 ```
 
 After changing a Dockerfile or a build argument run `docker compose build`. The data lives in the named volumes
-`oog-rustfs-data`, `oog-postgres-data`, `oog-gitea-data`, `oog-quack-data`, `oog-quack-certs`, `oog-workbench-workspace` and `oog-workbench-userdata`,
-and with the Ollama profile `oog-ollama-models`.
+`oog-rustfs-data`, `oog-postgres-data`, `oog-gitea-data`, `oog-quack-data`, `oog-quack-certs`, `oog-workbench-workspace` and `oog-workbench-userdata`.
 
 ## The aantje extension
 
@@ -191,7 +190,6 @@ images/quack/           the DuckDB server that serves the Quack catalog
 images/postgres-init/   one-shot: database and role of Gitea
 images/rustfs-init/     one-shot: creates the buckets
 images/gitea-init/      one-shot: admin account and the workspace repository
-images/ollama/          the start script of the optional Ollama service: the server and its embedding model
 ```
 
 The images `oog/*` are built locally and never pulled; the Docker Hub namespace `oog` is not ours.

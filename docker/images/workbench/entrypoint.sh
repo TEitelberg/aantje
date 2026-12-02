@@ -164,15 +164,6 @@ write_iceberg_target() {
         "${OOG_POLARIS_CLIENT_ID:-root}" "${OOG_S3_REGION:-us-east-1}" > "$1"
 }
 
-# True if the optional Ollama service runs: the profile ollama or ollama-gpu is in COMPOSE_PROFILES (compose.yaml passes it
-# as OOG_COMPOSE_PROFILES).
-ollama_profile() {
-    case ",$(printf '%s' "${OOG_COMPOSE_PROFILES:-}" | tr -d ' ')," in
-        *,ollama,* | *,ollama-gpu,*) return 0 ;;
-    esac
-    return 1
-}
-
 write_machine_settings() {
     if aantje_installed; then
         iceberg_target="$USER_DATA_DIR/Machine/.iceberg-targets.json"
@@ -229,8 +220,8 @@ start_startpage() {
     [ -d "$STARTPAGE_DIR" ] || return 1
     if aantje_installed; then aantje=true; else aantje=false; fi
     if pgsql_installed; then pgsql=true; else pgsql=false; fi
-    if ollama_profile; then ollama=true; else ollama=false; fi
-    printf '{"aantje": %s, "pgsql": %s, "ollama": %s}\n' "$aantje" "$pgsql" "$ollama" > "$STARTPAGE_DIR/features.json" \
+    features=$(printf '"aantje": %s, "pgsql": %s' "$aantje" "$pgsql")
+    printf '{%s}\n' "$features" > "$STARTPAGE_DIR/features.json" \
         || log "warning: cannot write $STARTPAGE_DIR/features.json, the start page shows only the tools that always exist"
     python3 -m http.server "$STARTPAGE_PORT" --bind 127.0.0.1 --directory "$STARTPAGE_DIR" >/dev/null 2>&1 &
 }

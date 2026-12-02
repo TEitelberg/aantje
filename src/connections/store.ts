@@ -135,7 +135,7 @@ export class ConnectionStore {
     await this.secrets.delete(passwordSecretKey(id));
     await this.storage.delete(id);
     // An entry of an optional module that names the id keeps its saved keys; a hand-written entry without `id` must not
-    // take the id and with it the namespace and the keys, so the id stays taken on this machine (#401).
+    // take the id and with it the entry of the module and the keys, so the id stays taken on this machine (#401).
     await this.ids.release(id, this.reserved().includes(id));
   }
 

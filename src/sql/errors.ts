@@ -185,7 +185,7 @@ export function translateSqlError(raw: string, context: SqlErrorContext): Transl
   const problem = storeProblemOf(raw, context.storage?.kind);
   if (problem !== undefined && SIDE[problem] === 'sign-in') {
     const lake = context.refusedText ?? refusedText(context.storage ?? { perConnection: false });
-    // The message does not say which catalog refused: a namespace may sign in as the lake, so the lake's words stay.
+    // The message does not say which catalog refused: a catalog of a module may sign in as the lake, so the lake's words stay.
     const module = context.moduleRefusal?.pattern.test(raw) ? ` ${context.moduleRefusal.text}` : '';
     return { code: 'AUTH_FAILED', message: `${lake}${module}` };
   }

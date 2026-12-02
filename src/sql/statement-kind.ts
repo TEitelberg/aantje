@@ -152,7 +152,7 @@ export function firstKeyword(tokens: readonly KindToken[]): string | undefined {
 }
 
 // The folded name of the function that the token at `index` calls: a word or a quoted name before an opening parenthesis.
-// A schema before the name (`main.lance_fts(`) is a token of its own and does not count.
+// A schema before the name (`main.my_macro(`) is a token of its own and does not count.
 function calledName(tokens: readonly KindToken[], index: number): string | undefined {
   const token = tokens[index];
   return token !== undefined && isWord(token) && isOpen(tokens[index + 1])
