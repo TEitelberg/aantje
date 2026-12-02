@@ -44,6 +44,7 @@ DuckLake stores no columns for a view, only its SQL. The columns exist only when
 | Disconnected                    | `$(debug-disconnect) example · disconnected`           | `example is not connected.`                                                      |
 | Error                           | `$(error) example · connection failed`                 | `The connection to example failed. See the "aantje" output channel for details.` |
 
+- A connection whose profile is `readOnly` shows the duck of a connected item with the padlock of its explorer icon (`$(aantje-duck-locked)`); the other states have no duck and stay as they are.
 - Unknown parts are left out: without a spec version the `DuckLake 1.1` part is missing; without the latest snapshot id the text says `latest`. Snapshot `0` is a known id.
 - Only a connected item has a click command (`aantje.selectSnapshot`); the other states have none, because there is no catalog to pick from.
 

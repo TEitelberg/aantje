@@ -13,6 +13,7 @@ import type { StorageReport } from './storage-report/model';
 import type { CatalogTree } from './tree/model';
 import type { TreeFilters } from './tree/filter';
 import { registerFilterCommands } from './tree/filter.vscode';
+import { registerSnapshotFolderCommands } from './tree/snapshots.vscode';
 import type { TreeNode } from './tree/refs';
 
 interface CommandEnv {
@@ -60,6 +61,7 @@ export function registerCommands(env: CommandEnv): vscode.Disposable[] {
 
   return [
     ...registerFilterCommands({ tree, filters: env.filters, register }),
+    ...registerSnapshotFolderCommands({ tree, register }),
     register('aantje.copyName', async (node) => {
       const name = node && qualifiedNameOf(node.ref);
       if (name !== undefined) {

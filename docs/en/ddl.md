@@ -120,7 +120,7 @@ DROP TABLE "sales"."orders";
 
 - **Check dependents first.** DuckLake does not stop a drop that views or macros depend on; they fail at their next use. The [Dependencies](dependencies.md) report lists them under **Used by**, up to five levels. Its key figure **Used by** counts all of them, at any depth.
 - Macros, columns and schemas have the same live statement and comments (a schema adds a `CASCADE` form as a comment).
-- **Not the schema `main`.** On `main`, the default schema of the lake, Script as DROP is shown but disabled, and the list of the connection leaves it out. DuckDB refuses to drop `main` in its own databases; DuckLake drops it and leaves a lake without a default schema. Whoever drops it with their own SQL can, and aantje keeps working on such a lake.
+- **Not the schema `main`.** On `main`, the default schema of the lake, Script as DROP is shown but disabled, and the list of the connection leaves it out. DuckDB refuses to drop `main` in its own databases; DuckLake drops it and leaves a lake without a default schema. Whoever drops it with their own SQL can, and aantje keeps working on such a lake. Since DuckDB 2.0.1 the current schema cannot be dropped (`SET schema: No catalog + schema named "main" found`), and a session of the SQL editor starts in `main`, so the drop needs `USE lake.<another schema>` or `USE memory` first.
 
 ## Script as ALTER
 
@@ -180,7 +180,7 @@ The **Macros** folder is shown under every schema, also when empty (hint `No mac
 
 ### Execute Macro
 
-**Execute Macro...** (`aantje.executeMacro`) on a scalar or table macro asks for its parameters and opens the call in a new SQL document of the connection; nothing runs. You run it with Run Query: a table macro can call a function that changes the lake, such as a maintenance call. The code is in `src/macro-call.ts` (the call, pure) and `src/macro-call.vscode.ts` (the questions).
+**Execute Macro...** (`aantje.executeMacro`) on a scalar or table macro asks for its parameters and opens the call in a new SQL document of the connection; nothing runs. You run it with Execute Query on DuckLake: a table macro can call a function that changes the lake, such as a maintenance call. The code is in `src/macro-call.ts` (the call, pure) and `src/macro-call.vscode.ts` (the questions).
 
 1. A macro with several overloads first asks which one, by its parameter list (`(net, rate := 1.19)`).
 2. One input per parameter, in order. Macro parameters often have no declared type, so the input takes SQL: `42`, `'EUR'`, `DATE '2026-09-01'`. The hint under it says so and names the declared type and the default. A parameter without a default needs a value; for one with a default an empty input keeps the default.

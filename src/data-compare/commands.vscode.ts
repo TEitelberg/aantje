@@ -165,7 +165,11 @@ async function compare(
       );
       return;
     }
-    env.actions.showGrid(gridKey(source, target, key), gridTitle(source, target), outcome.data);
+    // The header of the grid names it as its menu does, with both sides below (#161).
+    env.actions.showGrid(gridKey(source, target, key), gridTitle(source, target), outcome.data, {
+      title: 'Data Compare',
+      subtitle: gridTitle(source, target),
+    });
     const text = comparedText(source, target, outcome.counts, key, leftOutText(outcome.plan));
     if (differences(outcome.counts) === 0) {
       void vscode.window.showInformationMessage(text);

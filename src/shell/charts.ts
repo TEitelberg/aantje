@@ -1,9 +1,18 @@
-import { BarChart, GraphChart, LineChart, LinesChart, ScatterChart } from 'echarts/charts';
+import {
+  BarChart,
+  GraphChart,
+  LineChart,
+  LinesChart,
+  PieChart,
+  ScatterChart,
+  TreemapChart,
+} from 'echarts/charts';
 import {
   AriaComponent,
   DataZoomComponent,
   GridComponent,
   LegendComponent,
+  MarkLineComponent,
   TooltipComponent,
 } from 'echarts/components';
 import * as echarts from 'echarts/core';
@@ -17,11 +26,14 @@ echarts.use([
   GraphChart,
   LineChart,
   LinesChart,
+  PieChart,
   ScatterChart,
+  TreemapChart,
   AriaComponent,
   DataZoomComponent,
   GridComponent,
   LegendComponent,
+  MarkLineComponent,
   TooltipComponent,
   CanvasRenderer,
 ]);
@@ -40,9 +52,13 @@ type PlotClick = (x: number, extend: boolean) => void;
 
 type ItemClick = (index: number) => void;
 
+/** The index of the data item that the pointer is over, or undefined when it has left the items. */
+type ItemHover = (index: number | undefined) => void;
+
 /**
  * Draws `option` into `element`, which must be in the document and have a size. The item callbacks get the index of a
- * data item; a click on an edge of a graph is not one.
+ * data item; a click on an edge of a graph is not one, and neither is the pointer over one. `onItemHover` is told when
+ * the pointer enters an item and, with undefined, when it leaves one without entering another at once.
  */
 export function drawChart(
   element: HTMLElement,
@@ -51,6 +67,7 @@ export function drawChart(
   onPlotClick?: PlotClick,
   onItemClick?: ItemClick,
   onItemDoubleClick?: ItemClick,
+  onItemHover?: ItemHover,
 ): Chart {
   const chart = echarts.init(element, theme, { renderer: 'canvas' });
   chart.setOption(option as EChartsCoreOption);
@@ -72,6 +89,26 @@ export function drawChart(
         if (event.dataType !== 'edge') onItem(event.dataIndex);
       });
     }
+  }
+  if (onItemHover) {
+    // The pointer leaves one item and enters the next in one go (and an item and its label are two things to cross): the
+    // leaving is told after the events that come with it, and only when no item was entered meanwhile.
+    let leaving = false;
+    chart.on('mouseover', (event) => {
+      if (event.dataType === 'edge') return;
+      leaving = false;
+      onItemHover(event.dataIndex);
+    });
+    chart.on('mouseout', (event) => {
+      if (event.dataType === 'edge') return;
+      leaving = true;
+      queueMicrotask(() => {
+        if (leaving) {
+          leaving = false;
+          onItemHover(undefined);
+        }
+      });
+    });
   }
   return {
     resize: () => chart.resize(),

@@ -9,6 +9,7 @@ import {
   dataPathQuery,
   newestSnapshotQuery,
   nextSnapshotQuery,
+  snapshotExistsQuery,
   previewQuery,
   relationName,
   setupStatements,
@@ -76,12 +77,16 @@ export async function readChanges(
     signal,
     async (connection) => {
       const started = performance.now();
-      // table_changes is inclusive and refuses an expired start, so begin at the first existing snapshot after `from`.
-      // A missing `to` still gets the error that names it.
+      // table_changes is inclusive and refuses an expired start. When `from` exists, the feed starts there, so that the
+      // changes of an expired snapshot after it are listed (the engine accepts one inside a range), and the rows of `from`
+      // itself are left out. When `from` has expired, it begins at the first existing snapshot after it. A missing `to`
+      // still gets the error that names it.
+      const exists =
+        Number((await connection.runAndReadAll(snapshotExistsQuery(from))).getRowsJson()[0]?.[0]) > 0;
       const next = (await connection.runAndReadAll(nextSnapshotQuery(from))).getRowsJson()[0]?.[0];
-      const start = next === null || next === undefined ? to : Number(next);
+      const start = exists ? from : next === null || next === undefined ? to : Number(next);
       const columns = (await connection.runAndReadAll(changeColumnsQuery(table, start, to))).columnNames();
-      const reader = await connection.runAndReadAll(changesQuery(table, start, to, columns));
+      const reader = await connection.runAndReadAll(changesQuery(table, start, to, columns, from));
       const read = reader.getRowsJson().map((row) => row.map(toGridValue));
       const more = read.length > PREVIEW_LIMIT;
       // A row of a change type this version does not know is left out; the summary counts them over the range.
@@ -96,7 +101,7 @@ export async function readChanges(
       }
       const rows = known.map(({ row }) => row);
       const groups = (
-        await connection.runAndReadAll(changeCountsQuery(table, start, to, columns))
+        await connection.runAndReadAll(changeCountsQuery(table, start, to, columns, from))
       ).getRowsJson();
       const summary = summariseChanges(
         groups.map(([snapshot, changeType, count]) => ({

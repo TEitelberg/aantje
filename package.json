@@ -1,6 +1,6 @@
 {
-  "name": "aantje",
-  "displayName": "aantje",
+  "name": "aantje-dev",
+  "displayName": "aantje-dev",
   "description": "Explorer and SQL editor for DuckLake catalogs (DuckDB, SQLite, PostgreSQL, DuckDB + Quack). The explorer is read-only; the SQL editor runs any SQL.",
   "version": "0.2.1",
   "publisher": "teitelberg",
@@ -63,6 +63,27 @@
           "fontPath": "media/aantje-icons.woff",
           "fontCharacter": "\\E001"
         }
+      },
+      "aantje-duck-locked": {
+        "description": "The duck of aantje with a padlock, shown on a connected DuckLake catalog that is read-only.",
+        "default": {
+          "fontPath": "media/aantje-icons.woff",
+          "fontCharacter": "\\E002"
+        }
+      },
+      "aantje-plug-locked": {
+        "description": "A plug with a padlock, shown on a read-only DuckLake catalog that is not connected.",
+        "default": {
+          "fontPath": "media/aantje-icons.woff",
+          "fontCharacter": "\\E003"
+        }
+      },
+      "aantje-error-locked": {
+        "description": "An error with a padlock, shown on a read-only DuckLake catalog that failed to connect.",
+        "default": {
+          "fontPath": "media/aantje-icons.woff",
+          "fontCharacter": "\\E004"
+        }
       }
     },
     "viewsContainers": {
@@ -123,6 +144,12 @@
         "title": "Info",
         "category": "aantje",
         "icon": "$(info)"
+      },
+      {
+        "command": "aantje.openSettings",
+        "title": "Open Settings",
+        "category": "aantje",
+        "icon": "$(gear)"
       },
       {
         "command": "aantje.finishAzureLake",
@@ -230,6 +257,11 @@
         "title": "Refresh",
         "category": "aantje",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "aantje.showAllSnapshots",
+        "title": "Show All Snapshots",
+        "category": "aantje"
       },
       {
         "command": "aantje.copyPath",
@@ -556,8 +588,20 @@
         "category": "aantje"
       },
       {
+        "command": "aantje.connectToDuckLake",
+        "title": "Connect to DuckLake",
+        "category": "aantje",
+        "icon": "$(aantje-duck)"
+      },
+      {
+        "command": "aantje.openFileInQuery",
+        "title": "Open in aantje Query...",
+        "category": "aantje",
+        "icon": "$(aantje-duck)"
+      },
+      {
         "command": "aantje.runQuery",
-        "title": "Run Query",
+        "title": "Execute Query on DuckLake",
         "category": "aantje",
         "icon": "$(play)"
       },
@@ -773,37 +817,37 @@
       "aantje.script": [
         {
           "command": "aantje.scriptSelect",
-          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?|view(\\.azure)?|macro|column(\\.member)?|viewColumn|snapshot|detail\\.table|folder\\.(tables|views|macros|columns|viewColumns|partitioning|sortOrder|tags|statistics|history|snapshots))$/",
+          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?(\\.linked)?|view(\\.azure)?|macro|column(\\.member)?|viewColumn|snapshot|detail\\.table|folder\\.(tables|views|macros|columns|viewColumns|partitioning|sortOrder|tags|statistics|history|snapshots))$/",
           "group": "1_select@1"
         },
         {
           "command": "aantje.scriptInsert",
-          "when": "viewItem =~ /^table(\\.azure)?$/",
+          "when": "viewItem =~ /^table(\\.azure)?(\\.linked)?$/",
           "group": "1_select@2"
         },
         {
           "command": "aantje.scriptInsertData",
-          "when": "viewItem =~ /^(table(\\.azure)?|view(\\.azure)?)$/",
+          "when": "viewItem =~ /^(table(\\.azure)?(\\.linked)?|view(\\.azure)?)$/",
           "group": "1_select@3"
         },
         {
           "command": "aantje.scriptCreate",
-          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?|view(\\.azure)?|macro|column|folder\\.(tables|views|macros|columns|partitioning|sortOrder))$/",
+          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?(\\.linked)?|view(\\.azure)?|macro|column|folder\\.(tables|views|macros|columns|partitioning|sortOrder))$/",
           "group": "2_define@1"
         },
         {
           "command": "aantje.scriptAlter",
-          "when": "viewItem =~ /^(table(\\.azure)?|view(\\.azure)?|macro|column(\\.member)?|folder\\.(columns|partitioning|sortOrder|tags))$/",
+          "when": "viewItem =~ /^(table(\\.azure)?(\\.linked)?|view(\\.azure)?|macro|column(\\.member)?|folder\\.(columns|partitioning|sortOrder|tags))$/",
           "group": "2_define@2"
         },
         {
           "command": "aantje.renameObject",
-          "when": "viewItem =~ /^(table(\\.azure)?|view(\\.azure)?|column)$/",
+          "when": "viewItem =~ /^(table(\\.azure)?(\\.linked)?|view(\\.azure)?|column)$/",
           "group": "2_define@3"
         },
         {
           "command": "aantje.scriptDrop",
-          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?|view(\\.azure)?|macro|column|folder\\.(tables|views|macros|columns|partitioning|sortOrder|tags))$/",
+          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?(\\.linked)?|view(\\.azure)?|macro|column|folder\\.(tables|views|macros|columns|partitioning|sortOrder|tags))$/",
           "group": "3_drop"
         },
         {
@@ -820,17 +864,17 @@
         },
         {
           "command": "aantje.maintenanceMerge",
-          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?)$/",
+          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?(\\.linked)?)$/",
           "group": "2_files@2"
         },
         {
           "command": "aantje.maintenanceRewrite",
-          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?)$/",
+          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?(\\.linked)?)$/",
           "group": "2_files@3"
         },
         {
           "command": "aantje.maintenanceFlush",
-          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?)$/",
+          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?(\\.linked)?)$/",
           "group": "2_files@4"
         },
         {
@@ -850,7 +894,7 @@
         },
         {
           "command": "aantje.maintenanceOption",
-          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?)$/",
+          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?(\\.linked)?)$/",
           "group": "4_options@8"
         }
       ],
@@ -899,6 +943,11 @@
           "command": "aantje.showInfo",
           "when": "view == aantje.catalogs",
           "group": "9_info@1"
+        },
+        {
+          "command": "aantje.openSettings",
+          "when": "view == aantje.catalogs",
+          "group": "9_info@2"
         }
       ],
       "view/item/context": [
@@ -919,7 +968,7 @@
         },
         {
           "command": "aantje.refresh",
-          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|folder\\.(tables|views|macros)|table(\\.azure)?|view(\\.azure)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|folder\\.(tables|views|macros)|table(\\.azure)?(\\.linked)?|view(\\.azure)?)$/",
           "group": "inline@3"
         },
         {
@@ -931,6 +980,11 @@
           "command": "aantje.refreshFiles",
           "when": "view == aantje.catalogs && viewItem =~ /^(folder\\.files|fileRoot|fileFolder)$/",
           "group": "1_files@1"
+        },
+        {
+          "command": "aantje.showAllSnapshots",
+          "when": "view == aantje.catalogs && viewItem == folder.snapshots",
+          "group": "1_snapshots@1"
         },
         {
           "command": "aantje.showSnapshot",
@@ -1004,12 +1058,12 @@
         },
         {
           "command": "aantje.copyName",
-          "when": "view == aantje.catalogs && viewItem =~ /^(schema(\\.main)?|table(\\.azure)?|view(\\.azure)?|column(\\.member)?|viewColumn)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(schema(\\.main)?|table(\\.azure)?(\\.linked)?|view(\\.azure)?|column(\\.member)?|viewColumn)$/",
           "group": "2_copy@1"
         },
         {
           "command": "aantje.copyDdl",
-          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.azure)?|view(\\.azure)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.azure)?(\\.linked)?|view(\\.azure)?)$/",
           "group": "2_copy@2"
         },
         {
@@ -1039,17 +1093,17 @@
         },
         {
           "submenu": "aantje.script",
-          "when": "view == aantje.catalogs && viewItem =~ /^(column|column\\.member|connection\\.connected(\\.(azure|aws))?|detail\\.table|macro|schema(\\.main)?|snapshot|table(\\.azure)?|view(\\.azure)?|viewColumn|folder\\.(columns|history|macros|partitioning|snapshots|sortOrder|statistics|tables|tags|viewColumns|views))$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(column|column\\.member|connection\\.connected(\\.(azure|aws))?|detail\\.table|macro|schema(\\.main)?|snapshot|table(\\.azure)?(\\.linked)?|view(\\.azure)?|viewColumn|folder\\.(columns|history|macros|partitioning|snapshots|sortOrder|statistics|tables|tags|viewColumns|views))$/",
           "group": "2_script"
         },
         {
           "submenu": "aantje.maintenance",
-          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?(\\.linked)?)$/",
           "group": "2_script_maintenance"
         },
         {
           "submenu": "aantje.timeTravel",
-          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.azure)?|view(\\.azure)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.azure)?(\\.linked)?|view(\\.azure)?)$/",
           "group": "2_travel"
         },
         {
@@ -1064,7 +1118,7 @@
         },
         {
           "command": "aantje.syncToIceberg",
-          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?(\\.linked)?)$/",
           "group": "3_copy@1"
         },
         {
@@ -1099,12 +1153,12 @@
         },
         {
           "command": "aantje.previewTable",
-          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.azure)?|view(\\.azure)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.azure)?(\\.linked)?|view(\\.azure)?)$/",
           "group": "3_data@1"
         },
         {
           "command": "aantje.exportRelation",
-          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.azure)?|view(\\.azure)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.azure)?(\\.linked)?|view(\\.azure)?)$/",
           "group": "3_data@2"
         },
         {
@@ -1114,7 +1168,7 @@
         },
         {
           "submenu": "aantje.reports",
-          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?|view(\\.azure)?|macro)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?(\\.linked)?|view(\\.azure)?|macro)$/",
           "group": "3_reports"
         },
         {
@@ -1134,7 +1188,7 @@
         },
         {
           "command": "aantje.editComment",
-          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.azure)?|view(\\.azure)?|column)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.azure)?(\\.linked)?|view(\\.azure)?|column)$/",
           "group": "2_script_comment@1"
         },
         {
@@ -1210,6 +1264,10 @@
         },
         {
           "command": "aantje.refreshFiles",
+          "when": "false"
+        },
+        {
+          "command": "aantje.showAllSnapshots",
           "when": "false"
         },
         {
@@ -1465,6 +1523,14 @@
           "when": "editorLangId == sql"
         },
         {
+          "command": "aantje.openFileInQuery",
+          "when": "false"
+        },
+        {
+          "command": "aantje.connectToDuckLake",
+          "when": "false"
+        },
+        {
           "command": "aantje.runQuery",
           "when": "editorLangId == sql"
         },
@@ -1596,21 +1662,33 @@
         },
         {
           "command": "aantje.compareSchema",
-          "when": "viewItem =~ /^table(\\.azure)?$/",
+          "when": "viewItem =~ /^table(\\.azure)?(\\.linked)?$/",
           "group": "travel@2"
         },
         {
           "command": "aantje.showChanges",
-          "when": "viewItem =~ /^table(\\.azure)?$/",
+          "when": "viewItem =~ /^table(\\.azure)?(\\.linked)?$/",
           "group": "travel@3"
         },
         {
           "command": "aantje.restoreTableToSnapshot",
-          "when": "viewItem =~ /^table(\\.azure)?$/",
+          "when": "viewItem =~ /^table(\\.azure)?(\\.linked)?$/",
           "group": "travel@4"
         }
       ],
+      "explorer/context": [
+        {
+          "command": "aantje.openFileInQuery",
+          "when": "resourceExtname == .sql && !explorerResourceIsFolder",
+          "group": "navigation@9"
+        }
+      ],
       "editor/title": [
+        {
+          "command": "aantje.connectToDuckLake",
+          "when": "editorLangId == sql && !aantje.queryEditor && (resourceScheme == file || resourceScheme == untitled)",
+          "group": "navigation@1"
+        },
         {
           "command": "aantje.runQuery",
           "when": "aantje.queryEditor && !aantje.queryRunning",
@@ -1764,12 +1842,12 @@
         },
         {
           "command": "aantje.showStatistics",
-          "when": "viewItem =~ /^table(\\.azure)?$/",
+          "when": "viewItem =~ /^table(\\.azure)?(\\.linked)?$/",
           "group": "2_table@1"
         },
         {
           "command": "aantje.showSchemaHistory",
-          "when": "viewItem =~ /^table(\\.azure)?$/",
+          "when": "viewItem =~ /^table(\\.azure)?(\\.linked)?$/",
           "group": "2_table@2"
         },
         {
@@ -1809,7 +1887,7 @@
         },
         {
           "command": "aantje.checkTableHealth",
-          "when": "viewItem =~ /^table(\\.azure)?$/",
+          "when": "viewItem =~ /^table(\\.azure)?(\\.linked)?$/",
           "group": "2_table@3"
         },
         {
@@ -1859,32 +1937,32 @@
         },
         {
           "command": "aantje.showGrowth",
-          "when": "viewItem =~ /^table(\\.azure)?$/",
+          "when": "viewItem =~ /^table(\\.azure)?(\\.linked)?$/",
           "group": "2_table@5"
         },
         {
           "command": "aantje.showDependencies",
-          "when": "viewItem =~ /^table(\\.azure)?$/",
+          "when": "viewItem =~ /^table(\\.azure)?(\\.linked)?$/",
           "group": "2_table@4"
         },
         {
           "command": "aantje.inspectDataFiles",
-          "when": "viewItem =~ /^table(\\.azure)?$/",
+          "when": "viewItem =~ /^table(\\.azure)?(\\.linked)?$/",
           "group": "2_table@6"
         },
         {
           "command": "aantje.suggestPartitioning",
-          "when": "viewItem =~ /^table(\\.azure)?$/",
+          "when": "viewItem =~ /^table(\\.azure)?(\\.linked)?$/",
           "group": "2_table@7"
         },
         {
           "command": "aantje.checkHealthAtSnapshot",
-          "when": "viewItem =~ /^table(\\.azure)?$/",
+          "when": "viewItem =~ /^table(\\.azure)?(\\.linked)?$/",
           "group": "2_table@8"
         },
         {
           "command": "aantje.findLastGoodSnapshot",
-          "when": "viewItem =~ /^table(\\.azure)?$/",
+          "when": "viewItem =~ /^table(\\.azure)?(\\.linked)?$/",
           "group": "2_table@9"
         },
         {
@@ -1899,543 +1977,590 @@
         }
       ]
     },
-    "configuration": {
-      "title": "aantje",
-      "properties": {
-        "aantje.icebergTargets": {
-          "type": "array",
-          "scope": "machine",
-          "default": [],
-          "markdownDescription": "Iceberg REST catalogs and Microsoft Fabric lakehouses that **Sync to Iceberg...** writes to. Client secrets and tokens are never stored here; aantje keeps them in the VS Code secret storage, and a Fabric lakehouse signs in with your Microsoft account. Use the **aantje: Add Iceberg Target** command instead of editing this by hand.",
-          "items": {
-            "anyOf": [
-              {
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                  "name",
-                  "kind",
-                  "workspace",
-                  "lakehouse"
-                ],
-                "properties": {
-                  "id": {
-                    "type": "string",
-                    "description": "Stable id; set by aantje."
-                  },
-                  "name": {
-                    "type": "string",
-                    "description": "Name shown when you copy a lake."
-                  },
-                  "kind": {
-                    "const": "fabric",
-                    "description": "A lakehouse of Microsoft Fabric, written through the Iceberg catalog of OneLake."
-                  },
-                  "workspace": {
-                    "type": "string",
-                    "description": "ID (GUID) of the Fabric workspace."
-                  },
-                  "lakehouse": {
-                    "type": "string",
-                    "description": "ID (GUID) of the lakehouse."
-                  },
-                  "workspaceName": {
-                    "type": "string",
-                    "description": "Name of the workspace, for messages."
-                  },
-                  "lakehouseName": {
-                    "type": "string",
-                    "description": "Name of the lakehouse, for messages."
-                  },
-                  "tenant": {
-                    "type": "string",
-                    "description": "Directory (tenant) ID of the sign-in; default: the tenant of your Microsoft account."
-                  },
-                  "schemas": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "Whether the lakehouse has schemas; one without has only dbo."
-                  }
-                }
-              },
-              {
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                  "name",
-                  "endpoint",
-                  "warehouse",
-                  "signIn"
-                ],
-                "properties": {
-                  "kind": {
-                    "const": "rest",
-                    "description": "An Iceberg REST catalog (the default)."
-                  },
-                  "id": {
-                    "type": "string",
-                    "description": "Stable id; set by aantje."
-                  },
-                  "name": {
-                    "type": "string",
-                    "description": "Name shown when you copy a lake."
-                  },
-                  "endpoint": {
-                    "type": "string",
-                    "description": "REST endpoint of the catalog, for example http://polaris:8181/api/catalog."
-                  },
-                  "warehouse": {
-                    "type": "string",
-                    "description": "Warehouse or catalog name."
-                  },
-                  "signIn": {
-                    "enum": [
-                      "oauth2",
-                      "token",
-                      "none"
-                    ],
-                    "description": "oauth2: client ID and secret; token: a bearer token; none: no sign-in."
-                  },
-                  "clientId": {
-                    "type": "string",
-                    "description": "OAuth2 client ID."
-                  },
-                  "oauth2ServerUri": {
-                    "type": "string",
-                    "description": "OAuth2 token endpoint; default: <endpoint>/v1/oauth/tokens."
-                  },
-                  "scope": {
-                    "type": "string",
-                    "description": "OAuth2 scope."
-                  },
-                  "region": {
-                    "type": "string",
-                    "default": "us-east-1",
-                    "description": "Region of the storage behind the catalog."
-                  },
-                  "vendedCredentials": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "Use the short-lived storage credentials that the catalog hands out."
-                  }
-                }
-              }
-            ]
-          }
-        },
-        "aantje.connections": {
-          "type": "array",
-          "scope": "machine",
-          "default": [],
-          "markdownDescription": "DuckLake catalog connections. Passwords and tokens are never stored here; aantje keeps them in the VS Code secret storage. Use the **aantje: Add Connection** command instead of editing this by hand.",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "name",
-              "kind"
+    "configuration": [
+      {
+        "id": "aantje.sql-editor",
+        "title": "SQL Editor",
+        "order": 1,
+        "properties": {
+          "aantje.sql.maxRows": {
+            "type": "integer",
+            "scope": "machine",
+            "default": 10000,
+            "minimum": 1,
+            "maximum": 1000000,
+            "markdownDescription": "The most rows that the SQL editor keeps of one result. A longer result is cut and marked as partial; the rest is not read."
+          },
+          "aantje.sql.codeLens": {
+            "type": "boolean",
+            "scope": "machine",
+            "default": true,
+            "markdownDescription": "Shows Execute | Explain | Analysis | Statistics above each query of a SQL editor that has a connection, and above each CTE of its outermost `WITH`."
+          },
+          "aantje.sql.cteRowLimit": {
+            "type": "integer",
+            "scope": "machine",
+            "default": 100,
+            "minimum": 1,
+            "maximum": 1000000,
+            "markdownDescription": "The `LIMIT` that Execute of a CTE on its own adds. **Run CTE with Limit...** asks for another number, or none."
+          },
+          "aantje.sql.confirmUnfilteredWrites": {
+            "type": "boolean",
+            "scope": "machine",
+            "default": true,
+            "markdownDescription": "Before an `UPDATE` or `DELETE` without `WHERE` (also `WHERE true` and `WHERE 1 = 1`) runs in the SQL editor, asks in a dialog that names the rows of its table. A guard against mistakes, not a permission check."
+          },
+          "aantje.sql.askCommitMessage": {
+            "type": "boolean",
+            "scope": "machine",
+            "default": true,
+            "markdownDescription": "Asks once per run of the SQL editor that changes the lake for the commit message of its snapshots, empty by default: Enter with an empty field runs without one, Escape cancels the run. The last five messages of the connection are offered."
+          },
+          "aantje.commitAuthor": {
+            "type": "string",
+            "scope": "machine",
+            "default": "",
+            "markdownDescription": "The author that the SQL editor records together with a commit message. Empty uses the user of a PostgreSQL connection (for an Entra login its UPN); other connections then record no author."
+          },
+          "aantje.sql.formatKeywordCase": {
+            "type": "string",
+            "scope": "machine",
+            "enum": [
+              "upper",
+              "lower",
+              "preserve"
             ],
-            "properties": {
-              "id": {
-                "type": "string",
-                "description": "Stable identifier of the connection (also the key of its stored password or token). Defaults to a slug of the name."
-              },
-              "name": {
-                "type": "string",
-                "description": "Display name in the explorer."
-              },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "postgres",
-                  "sqlite",
-                  "duckdb",
-                  "quack"
-                ],
-                "description": "Where the DuckLake metadata is stored. quack: a DuckDB server that serves the catalog over the Quack protocol."
-              },
-              "host": {
-                "type": "string",
-                "description": "PostgreSQL host, or the host of the DuckDB server of a Quack catalog (any name but \"quack\")."
-              },
-              "port": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 65535,
-                "default": 5432,
-                "description": "PostgreSQL port, or the port of the Quack server. Absent: 5432 for PostgreSQL, 9494 for Quack."
-              },
-              "database": {
-                "type": "string",
-                "description": "PostgreSQL database."
-              },
-              "user": {
-                "type": "string",
-                "description": "PostgreSQL user."
-              },
-              "metadataSchema": {
-                "type": "string",
-                "description": "PostgreSQL schema that holds the ducklake_* tables (default: the connection's default schema)."
-              },
-              "azureAccount": {
-                "type": "string",
-                "description": "Azure storage account (ADLS Gen2) that holds the data files of the lake. aantje reads and writes them with the Microsoft account that VS Code is signed in with; no key is stored."
-              },
-              "azureAuth": {
-                "type": "string",
-                "enum": [
-                  "password",
-                  "entra"
-                ],
-                "default": "password",
-                "description": "How an Azure lake signs in to PostgreSQL. entra: a token of the Microsoft account that VS Code is signed in with is the password, and \"user\" is its user principal name; no password is stored. password: the stored password."
-              },
-              "azureTenant": {
-                "type": "string",
-                "description": "Microsoft Entra tenant (ID) to sign in to for the storage account of an Azure lake. Without it the sign-in uses the home tenant of the account."
-              },
-              "awsAuth": {
-                "type": "string",
-                "enum": [
-                  "iam"
-                ],
-                "description": "iam: PostgreSQL on Amazon RDS signs in with IAM database authentication: a token that the AWS profile signs is the password, and \"user\" is a role with rds_iam; no password is stored. Absent: the stored password."
-              },
-              "awsProfile": {
-                "type": "string",
-                "description": "The profile of the AWS configuration that signs the IAM token of \"awsAuth\". Without it the profile of the storage, else the credentials of the environment."
-              },
-              "storage": {
-                "description": "Where the data files of the lake live and how aantje signs in there: one storage per connection. No secret is stored here: keys, tokens, connection strings, SAS tokens and client secrets are kept in the VS Code secret storage, per connection. Without storage the connection uses aantje.s3.* and the S3 credentials (or, for the legacy azureAccount, the Microsoft account). Not for quack, and not together with azureAccount.",
-                "oneOf": [
-                  {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                      "kind",
-                      "signIn"
-                    ],
-                    "properties": {
-                      "kind": {
-                        "const": "aws"
-                      },
-                      "region": {
-                        "type": "string",
-                        "description": "AWS region of the bucket, for example eu-central-1."
-                      },
-                      "signIn": {
-                        "enum": [
-                          "keys",
-                          "chain"
-                        ],
-                        "description": "keys: access key, secret and an optional session token from the secret storage. chain: the AWS credential chain (environment, SSO, profile, instance role)."
-                      },
-                      "chain": {
-                        "type": "string",
-                        "pattern": "^[A-Za-z0-9_]+(;[A-Za-z0-9_]+)*$",
-                        "description": "Credential chain: the providers to try, separated by semicolons (for example sso;env). Absent: the default order."
-                      },
-                      "awsProfile": {
-                        "type": "string",
-                        "description": "Credential chain: the profile of the AWS configuration to use."
-                      }
-                    },
-                    "description": "Amazon S3."
-                  },
-                  {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                      "kind",
-                      "signIn"
-                    ],
-                    "properties": {
-                      "kind": {
-                        "const": "s3"
-                      },
-                      "endpoint": {
-                        "type": "string",
-                        "description": "S3 API of the store as host:port or http(s)://host:port, without a path (MinIO, RustFS, Wasabi). Give this or accountId."
-                      },
-                      "accountId": {
-                        "type": "string",
-                        "pattern": "^[0-9A-Fa-f]{32}$",
-                        "description": "Cloudflare account ID (32 hexadecimal digits) of an R2 store. Give this or endpoint."
-                      },
-                      "region": {
-                        "type": "string",
-                        "description": "Region of the store."
-                      },
-                      "urlStyle": {
-                        "enum": [
-                          "path",
-                          "vhost"
-                        ],
-                        "description": "How bucket names are put into URLs; only with endpoint. Most S3-compatible servers need path."
-                      },
-                      "signIn": {
-                        "enum": [
-                          "keys"
-                        ],
-                        "description": "Access key and secret from the secret storage."
-                      }
-                    },
-                    "description": "An S3-compatible store or Cloudflare R2."
-                  },
-                  {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                      "kind",
-                      "account",
-                      "signIn"
-                    ],
-                    "properties": {
-                      "kind": {
-                        "const": "azure"
-                      },
-                      "account": {
-                        "type": "string",
-                        "pattern": "^[a-z0-9]{3,24}$",
-                        "description": "Azure storage account (ADLS Gen2 or Blob)."
-                      },
-                      "tenant": {
-                        "type": "string",
-                        "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
-                        "description": "Microsoft Entra tenant (ID). Absent: the home tenant of the account."
-                      },
-                      "signIn": {
-                        "enum": [
-                          "entra",
-                          "connectionString",
-                          "accountKey",
-                          "sas",
-                          "servicePrincipal",
-                          "chain"
-                        ],
-                        "description": "entra: the Microsoft account VS Code is signed in with. connectionString, accountKey, sas: the secret from the secret storage. servicePrincipal: an app registration (tenant, clientId and a client secret or certificatePath). chain: the Azure credential chain (for example the Azure CLI)."
-                      },
-                      "clientId": {
-                        "type": "string",
-                        "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
-                        "description": "Service principal: client ID of the app registration."
-                      },
-                      "certificatePath": {
-                        "type": "string",
-                        "description": "Service principal: path of a certificate file, instead of a client secret."
-                      },
-                      "chain": {
-                        "type": "string",
-                        "pattern": "^[A-Za-z0-9_]+(;[A-Za-z0-9_]+)*$",
-                        "description": "Credential chain: the providers to try, separated by semicolons (for example sso;env). Absent: the default order."
-                      }
-                    },
-                    "description": "An Azure storage account."
-                  },
-                  {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                      "kind",
-                      "signIn"
-                    ],
-                    "properties": {
-                      "kind": {
-                        "const": "onelake"
-                      },
-                      "tenant": {
-                        "type": "string",
-                        "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
-                        "description": "Microsoft Entra tenant (ID). Absent: the home tenant of the account."
-                      },
-                      "signIn": {
-                        "enum": [
-                          "entra",
-                          "servicePrincipal",
-                          "chain"
-                        ],
-                        "description": "entra: the Microsoft account VS Code is signed in with. servicePrincipal: an app registration. chain: the Azure credential chain."
-                      },
-                      "clientId": {
-                        "type": "string",
-                        "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
-                        "description": "Service principal: client ID of the app registration."
-                      },
-                      "certificatePath": {
-                        "type": "string",
-                        "description": "Service principal: path of a certificate file, instead of a client secret."
-                      },
-                      "chain": {
-                        "type": "string",
-                        "pattern": "^[A-Za-z0-9_]+(;[A-Za-z0-9_]+)*$",
-                        "description": "Credential chain: the providers to try, separated by semicolons (for example sso;env). Absent: the default order."
-                      }
-                    },
-                    "description": "Microsoft Fabric OneLake."
-                  }
-                ]
-              },
-              "ssl": {
-                "type": "boolean",
-                "description": "Use TLS for the PostgreSQL or Quack connection. Absent: TLS for every host but the local machine."
-              },
-              "fingerprint": {
-                "type": "string",
-                "pattern": "^([0-9A-Fa-f]{2}:?){31}[0-9A-Fa-f]{2}$",
-                "description": "SHA-256 fingerprint of the certificate of a Quack server (64 hex digits, with or without colons), pinned instead of the system trust store; needs ssl. Add Connection reads it from the server and asks before it pins it."
-              },
-              "path": {
-                "type": "string",
-                "description": "SQLite or DuckDB database file that holds the ducklake_* tables."
-              },
-              "fileRoots": {
-                "type": "array",
-                "items": {
-                  "type": "string"
+            "default": "upper",
+            "markdownDescription": "How **Format Document** writes SQL keywords in the SQL editor: in upper case, in lower case, or as written. Names, strings and comments are never changed."
+          }
+        }
+      },
+      {
+        "id": "aantje.data-and-storage",
+        "title": "Data and Storage",
+        "order": 2,
+        "properties": {
+          "aantje.queryTimeoutSeconds": {
+            "type": "integer",
+            "scope": "machine",
+            "default": 30,
+            "minimum": 1,
+            "maximum": 86400,
+            "markdownDescription": "Maximum duration, in seconds, of one catalog query and of one reading of table data (rows or the columns of a view). The time counts from the attach of the catalog. Installing the DuckDB extensions (the first download, about 40 MB) has its own limit of 5 minutes. The same limit applies to the attach of the SQL editor, to the statements of the health checks, to each call of the MCP tools and to the Files folder; a missing or non-positive value means 30 seconds, and the limit cannot be switched off."
+          },
+          "aantje.s3.endpoint": {
+            "type": "string",
+            "scope": "machine",
+            "default": "",
+            "markdownDescription": "S3 endpoint that holds the Parquet data of DuckLake catalogs, as `host:port` or `http(s)://host:port`. Empty means AWS. Used by **Select Top 1000 Rows**, and written into notebooks. The access key and secret are set with **aantje: Set S3 Credentials**."
+          },
+          "aantje.s3.region": {
+            "type": "string",
+            "scope": "machine",
+            "default": "us-east-1",
+            "markdownDescription": "S3 region for reading data."
+          },
+          "aantje.s3.urlStyle": {
+            "type": "string",
+            "scope": "machine",
+            "enum": [
+              "path",
+              "vhost"
+            ],
+            "default": "path",
+            "markdownDescription": "How bucket names are put into S3 URLs. Most S3-compatible servers need `path`."
+          },
+          "aantje.duckdb.extensionDirectory": {
+            "type": "string",
+            "scope": "machine",
+            "default": "",
+            "markdownDescription": "Directory with the DuckDB extensions `ducklake`, `postgres`/`sqlite`/`quack` and `httpfs` for reading data. Empty uses the DuckDB default, which downloads them on first use and needs internet access. Set it for offline use."
+          }
+        }
+      },
+      {
+        "id": "aantje.query-history-and-export",
+        "title": "Query History and Export",
+        "order": 3,
+        "properties": {
+          "aantje.queryHistory.size": {
+            "type": "integer",
+            "scope": "machine",
+            "default": 25,
+            "minimum": 0,
+            "maximum": 1000,
+            "markdownDescription": "How many statements the **Query History** of a connection keeps: the statements that the SQL editor ran on it with Execute Query on DuckLake, Run Statement or Execute, newest first. They are kept in the global state of VS Code on this machine, with the SQL text and its literals. Favorites are kept apart from this limit. `0` records nothing, hides the folder and deletes the stored statements and favorites."
+          },
+          "aantje.explorer.snapshotLimit": {
+            "type": "integer",
+            "scope": "machine",
+            "default": 50,
+            "minimum": 1,
+            "maximum": 10000,
+            "markdownDescription": "How many of the newest snapshots the **Snapshots** folder of a connection lists in the explorer. **Show All Snapshots** on the folder lists every snapshot until the connection is refreshed. Only the folder uses this limit: the snapshot picker, the reports and the SQL editor read the snapshots as before."
+          },
+          "aantje.export.markdownNull": {
+            "type": "string",
+            "scope": "machine",
+            "enum": [
+              "empty",
+              "NULL"
+            ],
+            "enumDescriptions": [
+              "A NULL is an empty cell, as in a CSV file.",
+              "A NULL is the word NULL, so that it differs from an empty text."
+            ],
+            "default": "empty",
+            "markdownDescription": "How a NULL shows in a Markdown table: **Copy as Markdown** and the Markdown export of the grid, and Markdown files of **Run to File...** and **Export...**."
+          }
+        }
+      },
+      {
+        "id": "aantje.templates",
+        "title": "Templates",
+        "order": 4,
+        "properties": {
+          "aantje.templates.folders": {
+            "type": "array",
+            "scope": "machine",
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "markdownDescription": "Folders of SQL templates, for example the clone of a Git repository of your team, that **aantje: Templates** lists read-only, as source *folder*. The `.sql` files directly in a folder that are marked as a template (header line `-- aantje-template: 1`) are read; other `.sql` files are passed over. Absolute paths; `~` at the start is your home folder."
+          }
+        }
+      },
+      {
+        "id": "aantje.mcp-server",
+        "title": "MCP Server",
+        "order": 5,
+        "properties": {
+          "aantje.mcp.enabled": {
+            "type": "boolean",
+            "scope": "machine",
+            "default": true,
+            "markdownDescription": "Runs aantje's MCP server on `127.0.0.1`, so that Copilot and Claude Code in VS Code can read the catalog of the connected connections and explain, analyze and profile statements that read. It never writes and never connects a connection. Off stops the server."
+          },
+          "aantje.mcp.maxRows": {
+            "type": "integer",
+            "scope": "machine",
+            "default": 0,
+            "minimum": 0,
+            "maximum": 1000,
+            "markdownDescription": "Rows that the MCP tool `sample_rows` may return to an AI assistant, at most 1000; the rows go to the provider of the assistant's model. `0` returns no rows and offers neither the tool nor `profile` and `explain_analyze`, whose counts and error texts would tell values. A change applies to the next session of the assistant."
+          }
+        }
+      },
+      {
+        "id": "aantje.connections-and-iceberg-targets",
+        "title": "Connections and Iceberg Targets",
+        "order": 6,
+        "properties": {
+          "aantje.connections": {
+            "type": "array",
+            "scope": "machine",
+            "default": [],
+            "markdownDescription": "DuckLake catalog connections. Passwords and tokens are never stored here; aantje keeps them in the VS Code secret storage. Use the **aantje: Add Connection** command instead of editing this by hand.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "kind"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Stable identifier of the connection (also the key of its stored password or token). Defaults to a slug of the name."
                 },
-                "description": "Roots of the Files folder below the connection: paths on the storage of the lake, for example s3://bucket/exports/ or an absolute local folder. When set, they replace the default root (the bucket, container or workspace of the data path, or the folder above a local data path). Not for quack."
-              },
-              "readOnly": {
-                "type": "boolean",
-                "description": "Open the SQL editor sessions of this connection read-only. A read-only session refuses statements that change the lake. Absent or false: writable. For a DuckDB file, a writable session locks the file exclusively, so the explorer cannot read it while the editor has it open. The explorer is read-only in either case. Not for quack: a Quack server has no file lock, and what its token may do is decided by the server."
+                "name": {
+                  "type": "string",
+                  "description": "Display name in the explorer."
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "postgres",
+                    "sqlite",
+                    "duckdb",
+                    "quack"
+                  ],
+                  "description": "Where the DuckLake metadata is stored. quack: a DuckDB server that serves the catalog over the Quack protocol."
+                },
+                "host": {
+                  "type": "string",
+                  "description": "PostgreSQL host, or the host of the DuckDB server of a Quack catalog (any name but \"quack\")."
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 5432,
+                  "description": "PostgreSQL port, or the port of the Quack server. Absent: 5432 for PostgreSQL, 9494 for Quack."
+                },
+                "database": {
+                  "type": "string",
+                  "description": "PostgreSQL database."
+                },
+                "user": {
+                  "type": "string",
+                  "description": "PostgreSQL user."
+                },
+                "metadataSchema": {
+                  "type": "string",
+                  "description": "PostgreSQL schema that holds the ducklake_* tables (default: the connection's default schema)."
+                },
+                "azureAccount": {
+                  "type": "string",
+                  "description": "Azure storage account (ADLS Gen2) that holds the data files of the lake. aantje reads and writes them with the Microsoft account that VS Code is signed in with; no key is stored."
+                },
+                "azureAuth": {
+                  "type": "string",
+                  "enum": [
+                    "password",
+                    "entra"
+                  ],
+                  "default": "password",
+                  "description": "How an Azure lake signs in to PostgreSQL. entra: a token of the Microsoft account that VS Code is signed in with is the password, and \"user\" is its user principal name; no password is stored. password: the stored password."
+                },
+                "azureTenant": {
+                  "type": "string",
+                  "description": "Microsoft Entra tenant (ID) to sign in to for the storage account of an Azure lake. Without it the sign-in uses the home tenant of the account."
+                },
+                "awsAuth": {
+                  "type": "string",
+                  "enum": [
+                    "iam"
+                  ],
+                  "description": "iam: PostgreSQL on Amazon RDS signs in with IAM database authentication: a token that the AWS profile signs is the password, and \"user\" is a role with rds_iam; no password is stored. Absent: the stored password."
+                },
+                "awsProfile": {
+                  "type": "string",
+                  "description": "The profile of the AWS configuration that signs the IAM token of \"awsAuth\". Without it the profile of the storage, else the credentials of the environment."
+                },
+                "storage": {
+                  "description": "Where the data files of the lake live and how aantje signs in there: one storage per connection. No secret is stored here: keys, tokens, connection strings, SAS tokens and client secrets are kept in the VS Code secret storage, per connection. Without storage the connection uses aantje.s3.* and the S3 credentials (or, for the legacy azureAccount, the Microsoft account). Not for quack, and not together with azureAccount.",
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "kind",
+                        "signIn"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "const": "aws"
+                        },
+                        "region": {
+                          "type": "string",
+                          "description": "AWS region of the bucket, for example eu-central-1."
+                        },
+                        "signIn": {
+                          "enum": [
+                            "keys",
+                            "chain"
+                          ],
+                          "description": "keys: access key, secret and an optional session token from the secret storage. chain: the AWS credential chain (environment, SSO, profile, instance role)."
+                        },
+                        "chain": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_]+(;[A-Za-z0-9_]+)*$",
+                          "description": "Credential chain: the providers to try, separated by semicolons (for example sso;env). Absent: the default order."
+                        },
+                        "awsProfile": {
+                          "type": "string",
+                          "description": "Credential chain: the profile of the AWS configuration to use."
+                        }
+                      },
+                      "description": "Amazon S3."
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "kind",
+                        "signIn"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "const": "s3"
+                        },
+                        "endpoint": {
+                          "type": "string",
+                          "description": "S3 API of the store as host:port or http(s)://host:port, without a path (MinIO, RustFS, Wasabi). Give this or accountId."
+                        },
+                        "accountId": {
+                          "type": "string",
+                          "pattern": "^[0-9A-Fa-f]{32}$",
+                          "description": "Cloudflare account ID (32 hexadecimal digits) of an R2 store. Give this or endpoint."
+                        },
+                        "region": {
+                          "type": "string",
+                          "description": "Region of the store."
+                        },
+                        "urlStyle": {
+                          "enum": [
+                            "path",
+                            "vhost"
+                          ],
+                          "description": "How bucket names are put into URLs; only with endpoint. Most S3-compatible servers need path."
+                        },
+                        "signIn": {
+                          "enum": [
+                            "keys"
+                          ],
+                          "description": "Access key and secret from the secret storage."
+                        }
+                      },
+                      "description": "An S3-compatible store or Cloudflare R2."
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "kind",
+                        "account",
+                        "signIn"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "const": "azure"
+                        },
+                        "account": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9]{3,24}$",
+                          "description": "Azure storage account (ADLS Gen2 or Blob)."
+                        },
+                        "tenant": {
+                          "type": "string",
+                          "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+                          "description": "Microsoft Entra tenant (ID). Absent: the home tenant of the account."
+                        },
+                        "signIn": {
+                          "enum": [
+                            "entra",
+                            "connectionString",
+                            "accountKey",
+                            "sas",
+                            "servicePrincipal",
+                            "chain"
+                          ],
+                          "description": "entra: the Microsoft account VS Code is signed in with. connectionString, accountKey, sas: the secret from the secret storage. servicePrincipal: an app registration (tenant, clientId and a client secret or certificatePath). chain: the Azure credential chain (for example the Azure CLI)."
+                        },
+                        "clientId": {
+                          "type": "string",
+                          "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+                          "description": "Service principal: client ID of the app registration."
+                        },
+                        "certificatePath": {
+                          "type": "string",
+                          "description": "Service principal: path of a certificate file, instead of a client secret."
+                        },
+                        "chain": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_]+(;[A-Za-z0-9_]+)*$",
+                          "description": "Credential chain: the providers to try, separated by semicolons (for example sso;env). Absent: the default order."
+                        }
+                      },
+                      "description": "An Azure storage account."
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "kind",
+                        "signIn"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "const": "onelake"
+                        },
+                        "tenant": {
+                          "type": "string",
+                          "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+                          "description": "Microsoft Entra tenant (ID). Absent: the home tenant of the account."
+                        },
+                        "signIn": {
+                          "enum": [
+                            "entra",
+                            "servicePrincipal",
+                            "chain"
+                          ],
+                          "description": "entra: the Microsoft account VS Code is signed in with. servicePrincipal: an app registration. chain: the Azure credential chain."
+                        },
+                        "clientId": {
+                          "type": "string",
+                          "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+                          "description": "Service principal: client ID of the app registration."
+                        },
+                        "certificatePath": {
+                          "type": "string",
+                          "description": "Service principal: path of a certificate file, instead of a client secret."
+                        },
+                        "chain": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_]+(;[A-Za-z0-9_]+)*$",
+                          "description": "Credential chain: the providers to try, separated by semicolons (for example sso;env). Absent: the default order."
+                        }
+                      },
+                      "description": "Microsoft Fabric OneLake."
+                    }
+                  ]
+                },
+                "ssl": {
+                  "type": "boolean",
+                  "description": "Use TLS for the PostgreSQL or Quack connection. Absent: TLS for every host but the local machine."
+                },
+                "fingerprint": {
+                  "type": "string",
+                  "pattern": "^([0-9A-Fa-f]{2}:?){31}[0-9A-Fa-f]{2}$",
+                  "description": "SHA-256 fingerprint of the certificate of a Quack server (64 hex digits, with or without colons), pinned instead of the system trust store; needs ssl. Add Connection reads it from the server and asks before it pins it."
+                },
+                "path": {
+                  "type": "string",
+                  "description": "SQLite or DuckDB database file that holds the ducklake_* tables."
+                },
+                "fileRoots": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Roots of the Files folder below the connection: paths on the storage of the lake, for example s3://bucket/exports/ or an absolute local folder. When set, they replace the default root (the bucket, container or workspace of the data path, or the folder above a local data path). Not for quack."
+                },
+                "readOnly": {
+                  "type": "boolean",
+                  "description": "Open the SQL editor sessions of this connection read-only. A read-only session refuses statements that change the lake. Absent or false: writable. For a DuckDB file, a writable session locks the file exclusively, so the explorer cannot read it while the editor has it open. The explorer is read-only in either case. Not for quack: a Quack server has no file lock, and what its token may do is decided by the server."
+                }
               }
             }
-          }
-        },
-        "aantje.queryTimeoutSeconds": {
-          "type": "integer",
-          "scope": "machine",
-          "default": 30,
-          "minimum": 1,
-          "maximum": 86400,
-          "markdownDescription": "Maximum duration, in seconds, of one catalog query and of one reading of table data (rows or the columns of a view). The time counts from the attach of the catalog. Installing the DuckDB extensions (the first download, about 40 MB) has its own limit of 5 minutes."
-        },
-        "aantje.s3.endpoint": {
-          "type": "string",
-          "scope": "machine",
-          "default": "",
-          "markdownDescription": "S3 endpoint that holds the Parquet data of DuckLake catalogs, as `host:port` or `http(s)://host:port`. Empty means AWS. Used by **Select Top 1000 Rows**, and written into notebooks. The access key and secret are set with **aantje: Set S3 Credentials**."
-        },
-        "aantje.s3.region": {
-          "type": "string",
-          "scope": "machine",
-          "default": "us-east-1",
-          "markdownDescription": "S3 region for reading data."
-        },
-        "aantje.s3.urlStyle": {
-          "type": "string",
-          "scope": "machine",
-          "enum": [
-            "path",
-            "vhost"
-          ],
-          "default": "path",
-          "markdownDescription": "How bucket names are put into S3 URLs. Most S3-compatible servers need `path`."
-        },
-        "aantje.duckdb.extensionDirectory": {
-          "type": "string",
-          "scope": "machine",
-          "default": "",
-          "markdownDescription": "Directory with the DuckDB extensions `ducklake`, `postgres`/`sqlite`/`quack` and `httpfs` for reading data. Empty uses the DuckDB default, which downloads them on first use and needs internet access. Set it for offline use."
-        },
-        "aantje.sql.maxRows": {
-          "type": "integer",
-          "scope": "machine",
-          "default": 10000,
-          "minimum": 1,
-          "maximum": 1000000,
-          "markdownDescription": "The most rows that the SQL editor keeps of one result. A longer result is cut and marked as partial; the rest is not read."
-        },
-        "aantje.sql.codeLens": {
-          "type": "boolean",
-          "scope": "machine",
-          "default": true,
-          "markdownDescription": "Shows Execute | Explain | Analysis | Statistics above each query of a SQL editor that has a connection, and above each CTE of its outermost `WITH`."
-        },
-        "aantje.sql.cteRowLimit": {
-          "type": "integer",
-          "scope": "machine",
-          "default": 100,
-          "minimum": 1,
-          "maximum": 1000000,
-          "markdownDescription": "The `LIMIT` that Execute of a CTE on its own adds. **Run CTE with Limit...** asks for another number, or none."
-        },
-        "aantje.sql.confirmUnfilteredWrites": {
-          "type": "boolean",
-          "scope": "machine",
-          "default": true,
-          "markdownDescription": "Before an `UPDATE` or `DELETE` without `WHERE` (also `WHERE true` and `WHERE 1 = 1`) runs in the SQL editor, asks in a dialog that names the rows of its table. A guard against mistakes, not a permission check."
-        },
-        "aantje.sql.askCommitMessage": {
-          "type": "boolean",
-          "scope": "machine",
-          "default": true,
-          "markdownDescription": "Asks once per run of the SQL editor that changes the lake for the commit message of its snapshots, empty by default: Enter with an empty field runs without one, Escape cancels the run. The last five messages of the connection are offered."
-        },
-        "aantje.commitAuthor": {
-          "type": "string",
-          "scope": "machine",
-          "default": "",
-          "markdownDescription": "The author that the SQL editor records together with a commit message. Empty uses the user of a PostgreSQL connection (for an Entra login its UPN); other connections then record no author."
-        },
-        "aantje.sql.formatKeywordCase": {
-          "type": "string",
-          "scope": "machine",
-          "enum": [
-            "upper",
-            "lower",
-            "preserve"
-          ],
-          "default": "upper",
-          "markdownDescription": "How **Format Document** writes SQL keywords in the SQL editor: in upper case, in lower case, or as written. Names, strings and comments are never changed."
-        },
-        "aantje.queryHistory.size": {
-          "type": "integer",
-          "scope": "machine",
-          "default": 25,
-          "minimum": 0,
-          "maximum": 1000,
-          "markdownDescription": "How many statements the **Query History** of a connection keeps: the statements that the SQL editor ran on it with Run Query, Run Statement or Execute, newest first. They are kept in the global state of VS Code on this machine, with the SQL text and its literals. Favorites are kept apart from this limit. `0` records nothing, hides the folder and deletes the stored statements and favorites."
-        },
-        "aantje.export.markdownNull": {
-          "type": "string",
-          "scope": "machine",
-          "enum": [
-            "empty",
-            "NULL"
-          ],
-          "enumDescriptions": [
-            "A NULL is an empty cell, as in a CSV file.",
-            "A NULL is the word NULL, so that it differs from an empty text."
-          ],
-          "default": "empty",
-          "markdownDescription": "How a NULL shows in a Markdown table: **Copy as Markdown** and the Markdown export of the grid, and Markdown files of **Run to File...** and **Export...**."
-        },
-        "aantje.templates.folders": {
-          "type": "array",
-          "scope": "machine",
-          "default": [],
-          "items": {
-            "type": "string"
           },
-          "markdownDescription": "Folders of SQL templates, for example the clone of a Git repository of your team, that **aantje: Templates** lists read-only, as source *folder*. The `.sql` files directly in a folder that are marked as a template (header line `-- aantje-template: 1`) are read; other `.sql` files are passed over. Absolute paths; `~` at the start is your home folder."
-        },
-        "aantje.mcp.enabled": {
-          "type": "boolean",
-          "scope": "machine",
-          "default": true,
-          "markdownDescription": "Runs aantje's MCP server on `127.0.0.1`, so that Copilot and Claude Code in VS Code can read the catalog of the connected connections and explain, analyze and profile statements that read. It never writes and never connects a connection. Off stops the server."
-        },
-        "aantje.mcp.maxRows": {
-          "type": "integer",
-          "scope": "machine",
-          "default": 0,
-          "minimum": 0,
-          "maximum": 1000,
-          "markdownDescription": "Rows that the MCP tool `sample_rows` may return to an AI assistant, at most 1000; the rows go to the provider of the assistant's model. `0` returns no rows and does not offer the tool. A change applies to the next session of the assistant."
+          "aantje.icebergTargets": {
+            "type": "array",
+            "scope": "machine",
+            "default": [],
+            "markdownDescription": "Iceberg REST catalogs and Microsoft Fabric lakehouses that **Sync to Iceberg...** writes to. Client secrets and tokens are never stored here; aantje keeps them in the VS Code secret storage, and a Fabric lakehouse signs in with your Microsoft account. Use the **aantje: Add Iceberg Target** command instead of editing this by hand.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "kind",
+                    "workspace",
+                    "lakehouse"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "Stable id; set by aantje."
+                    },
+                    "name": {
+                      "type": "string",
+                      "description": "Name shown when you copy a lake."
+                    },
+                    "kind": {
+                      "const": "fabric",
+                      "description": "A lakehouse of Microsoft Fabric, written through the Iceberg catalog of OneLake."
+                    },
+                    "workspace": {
+                      "type": "string",
+                      "description": "ID (GUID) of the Fabric workspace."
+                    },
+                    "lakehouse": {
+                      "type": "string",
+                      "description": "ID (GUID) of the lakehouse."
+                    },
+                    "workspaceName": {
+                      "type": "string",
+                      "description": "Name of the workspace, for messages."
+                    },
+                    "lakehouseName": {
+                      "type": "string",
+                      "description": "Name of the lakehouse, for messages."
+                    },
+                    "tenant": {
+                      "type": "string",
+                      "description": "Directory (tenant) ID of the sign-in; default: the tenant of your Microsoft account."
+                    },
+                    "schemas": {
+                      "type": "boolean",
+                      "default": true,
+                      "description": "Whether the lakehouse has schemas; one without has only dbo."
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "endpoint",
+                    "warehouse",
+                    "signIn"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "rest",
+                      "description": "An Iceberg REST catalog (the default)."
+                    },
+                    "id": {
+                      "type": "string",
+                      "description": "Stable id; set by aantje."
+                    },
+                    "name": {
+                      "type": "string",
+                      "description": "Name shown when you copy a lake."
+                    },
+                    "endpoint": {
+                      "type": "string",
+                      "description": "REST endpoint of the catalog, for example http://polaris:8181/api/catalog."
+                    },
+                    "warehouse": {
+                      "type": "string",
+                      "description": "Warehouse or catalog name."
+                    },
+                    "signIn": {
+                      "enum": [
+                        "oauth2",
+                        "token",
+                        "none"
+                      ],
+                      "description": "oauth2: client ID and secret; token: a bearer token; none: no sign-in."
+                    },
+                    "clientId": {
+                      "type": "string",
+                      "description": "OAuth2 client ID."
+                    },
+                    "oauth2ServerUri": {
+                      "type": "string",
+                      "description": "OAuth2 token endpoint; default: <endpoint>/v1/oauth/tokens."
+                    },
+                    "scope": {
+                      "type": "string",
+                      "description": "OAuth2 scope."
+                    },
+                    "region": {
+                      "type": "string",
+                      "default": "us-east-1",
+                      "description": "Region of the storage behind the catalog."
+                    },
+                    "vendedCredentials": {
+                      "type": "boolean",
+                      "default": true,
+                      "description": "Use the short-lived storage credentials that the catalog hands out."
+                    }
+                  }
+                }
+              ]
+            }
+          }
         }
       }
-    },
+    ],
     "mcpServerDefinitionProviders": [
       {
         "id": "aantje.mcp",
@@ -2460,21 +2585,21 @@
     "test:e2e": "pwsh -NoProfile -File test/e2e/run.ps1",
     "test:watch": "vitest",
     "test:integration": "npm run build && vscode-test",
-    "package:win32": "pwsh -NoProfile -File scripts/package.ps1 -Target win32-x64",
-    "package:linux": "pwsh -NoProfile -File scripts/package.ps1 -Target linux-x64"
+    "package:win32": "pwsh -NoProfile -File scripts/package.ps1 -Target win32",
+    "package:linux": "pwsh -NoProfile -File scripts/package.ps1 -Target linux"
   },
   "dependencies": {
-    "@duckdb/node-api": "2.0.0-r.1"
+    "@duckdb/node-api": "2.0.1-r.1"
   },
   "devDependencies": {
     "@aws-sdk/client-cloudformation": "3.1161.0",
-    "@aws-sdk/client-ec2": "3.1161.0",
+    "@aws-sdk/client-ec2": "3.1178.0",
     "@aws-sdk/client-iam": "3.1161.0",
-    "@aws-sdk/client-rds": "3.1161.0",
-    "@aws-sdk/client-s3": "3.1161.0",
-    "@aws-sdk/client-service-quotas": "3.1161.0",
-    "@aws-sdk/client-sts": "3.1161.0",
-    "@aws-sdk/credential-providers": "3.1161.0",
+    "@aws-sdk/client-rds": "3.1169.0",
+    "@aws-sdk/client-s3": "3.1175.0",
+    "@aws-sdk/client-service-quotas": "3.1169.0",
+    "@aws-sdk/client-sts": "3.1178.0",
+    "@aws-sdk/credential-providers": "3.1175.0",
     "@aws-sdk/rds-signer": "3.1161.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/mocha": "^10.0.10",
@@ -2488,13 +2613,13 @@
     "echarts": "^6.1.0",
     "esbuild": "^0.28.2",
     "oxlint": "^1.93.0",
-    "oxlint-tsgolint": "^7.0.2007",
+    "oxlint-tsgolint": "^7.0.2009",
     "pg": "^8.23.1",
     "prettier": "^3.10.1",
-    "sql-formatter": "15.9.0",
+    "sql-formatter": "15.10.0",
     "sql.js": "^1.16.0",
     "typescript": "~7.0.2",
-    "vitest": "^5.1.0",
+    "vitest": "^5.1.2",
     "yaml": "2.9.1",
     "zod": "^4.6.7"
   },

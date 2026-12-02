@@ -53,7 +53,7 @@ export function createPanel(extensionUri: vscode.Uri, spec: PanelSpec): vscode.W
     panel.webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'dist', script)).toString();
   panel.webview.html = webviewHtml({
     nonce: randomBytes(16).toString('base64'),
-    // A page that may show pictures of `media` gets the address of the logo of aantje, for the header of a report.
+    // A page that may show pictures of `media` gets the logo of aantje as an element, for the header of a report.
     ...(spec.media ? { logo: logoUri(panel.webview, extensionUri) } : {}),
     scriptUri: uri(spec.script),
     ...(spec.before ? { scriptsBefore: spec.before.map(uri) } : {}),

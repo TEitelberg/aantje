@@ -3,12 +3,15 @@
 import { foldIdentifier } from '../catalog/ddl';
 import type { CatalogReader, SchemaInfo, SnapshotId } from '../catalog/model';
 import type { ConnectionProfile } from '../connections/profile';
+import type { ModuleConnectionRef } from '../sql/editor-ports';
 
 /** An error whose message is meant for the client of the tool; any other error is reported without its text. */
 export class ToolError extends Error {}
 
 export interface CatalogSource {
   readonly profiles: () => readonly ConnectionProfile[];
+  /** The connections of the optional modules of their own (#185), which have no lake; none without it. */
+  readonly modules?: () => readonly ModuleConnectionRef[];
   /**
    * The reader and the snapshot that the explorer shows, and whether it follows the newest snapshot (`newest`);
    * undefined while the connection is not connected.
@@ -34,6 +37,15 @@ export function named<T extends { readonly name: string }>(items: readonly T[], 
   if (same.length > 0) return same;
   const folded = foldIdentifier(name);
   return items.filter((item) => foldIdentifier(item.name) === folded);
+}
+
+/** The connection of a module of that name (the same spelling first, else ignoring case), or undefined. */
+export function moduleNamed(
+  source: Pick<CatalogSource, 'modules'>,
+  name: string,
+): ModuleConnectionRef | undefined {
+  const found = named(source.modules?.() ?? [], name);
+  return found.length === 1 ? found[0] : undefined;
 }
 
 /** The connection of that name: the same spelling first, else ignoring case; throws when there is none. */

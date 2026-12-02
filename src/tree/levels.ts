@@ -13,7 +13,6 @@ import {
   folderNode,
   macroNode,
   messageNode,
-  SNAPSHOT_LIMIT,
   snapshotNode,
   tableNode,
   viewColumnNode,
@@ -41,6 +40,8 @@ export interface LevelSource {
   readonly azure: boolean;
   /** The filters of the connection by name; none when empty. */
   readonly filters: Filters;
+  /** The children of a node of an optional module (#173). */
+  readonly module: (node: TreeNode) => Promise<readonly TreeNode[]>;
 }
 
 /** The command of the message that a filter matches nothing: it clears the filter. */
@@ -79,6 +80,8 @@ export async function readBelow(source: LevelSource, node: TreeNode): Promise<Tr
       return columnsOfView
         ? [folderNode(node, { folder: 'viewColumns', schema: ref.schema, view: ref.view })]
         : [];
+    case 'module':
+      return [...(await source.module(node))];
     case 'connection':
     case 'viewColumn':
     case 'macro':
@@ -231,6 +234,8 @@ async function readFolder(
         ...ref.tags.columns.map((tag) => columnTagDetail(ref.schema, ref.table, tag)),
       ]);
     case 'snapshots':
-      return (await reader.snapshots(SNAPSHOT_LIMIT)).map((entry) => snapshotNode(node, entry));
+      return (await reader.snapshots(ref.limit === 'all' ? undefined : ref.limit)).map((entry) =>
+        snapshotNode(node, entry),
+      );
   }
 }

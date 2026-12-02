@@ -4,6 +4,7 @@ import { isCount, isOptional, isShape, isString } from '../guards';
 import type { Logger } from '../log';
 import { failureLog, withFallback } from '../log-once';
 import type { EditorRef, QueryEditors, RunScript } from './editor';
+import { CONNECT_TO_DUCKLAKE } from './editor-status';
 import { activeSqlEditor, documentOfKey, SQL_SELECTOR } from './glue.vscode';
 import type { LanguageService } from './language';
 import { actionPrefix, actionSql, cteRowLimitOf, lensStatements, statementOf } from './lens';
@@ -194,7 +195,19 @@ export async function menuTarget(service: LanguageService): Promise<Target | und
   };
 }
 
-/** The CodeLens above queries and their CTEs, and the commands Execute, Explain, Analysis and Statistics. */
+/** The lens on the first line of a SQL document without a connection: it selects one for that document. */
+const connectLens = (document: vscode.TextDocument): vscode.CodeLens =>
+  new vscode.CodeLens(new vscode.Range(0, 0, 0, 0), {
+    title: CONNECT_TO_DUCKLAKE,
+    tooltip: 'Select the DuckLake connection that runs the SQL of this document',
+    command: 'aantje.selectQueryConnection',
+    arguments: [{ uri: document.uri.toString() }],
+  });
+
+/**
+ * The CodeLens above queries and their CTEs, and the commands Execute, Explain, Analysis and Statistics; a document
+ * without a connection gets Connect to DuckLake instead.
+ */
 export function registerLenses(env: LensEnv): vscode.Disposable[] {
   const { editors, service, logger, editorOf, connectionOf } = env;
   const changed = new vscode.EventEmitter<void>();
@@ -203,8 +216,9 @@ export function registerLenses(env: LensEnv): vscode.Disposable[] {
   const provider: vscode.CodeLensProvider = {
     onDidChangeCodeLenses: changed.event,
     async provideCodeLenses(document, token) {
-      // Only an editor of aantje gets lenses: another SQL file in the workspace is none of its business.
-      if (!lensesOn() || connectionOf(document) === undefined) return [];
+      if (!lensesOn()) return [];
+      // A SQL document without a connection gets only the offer to connect it, on its first line (#139).
+      if (connectionOf(document) === undefined) return [connectLens(document)];
       const text = document.getText();
       // Without DuckDB's tokens (no engine, a closed service) there are no lenses; the failure is logged once.
       const tokens = await withFallback(failed, 'CodeLens', service.tokenize(text), undefined);

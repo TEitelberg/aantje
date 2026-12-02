@@ -340,6 +340,17 @@ async function unqualifiedRelationDrafts(env: Env): Promise<void> {
   }
   for (const schema of lookup.schemas) drafts.push(schemaDraft(schema, quote(schema.name), 1));
   if (from) drafts.push(lakeDraft(lookup.lake, 1, quote));
+  if (from) {
+    for (const catalog of lookup.foreign) {
+      drafts.push({
+        label: catalog.name,
+        kind: 'schema',
+        insertText: quote(catalog.name),
+        detail: catalog.detail,
+        group: 1,
+      });
+    }
+  }
   for (const entry of lookup.entries) {
     if (sameIdentifier(entry.schema.name, DEFAULT_SCHEMA)) {
       drafts.push(entryDraft(entry, quote(nameOf(entry)), 2));
@@ -355,7 +366,45 @@ async function unqualifiedRelationDrafts(env: Env): Promise<void> {
   }
 }
 
+/**
+ * The names below a catalog of an optional module: `alias.` offers its schemas, `alias.schema.` its tables. True when the
+ * qualifier starts with such a catalog, whose names are then all that there is to offer.
+ */
+function foreignDrafts({ drafts, context, lookup, quote }: Env): boolean {
+  const [first, second] = context.qualifier;
+  const catalog = lookup.foreign.find(
+    (candidate) => first !== undefined && sameIdentifier(candidate.name, first),
+  );
+  if (!catalog) return false;
+  if (context.qualifier.length === 1) {
+    for (const schema of catalog.schemas) {
+      drafts.push({
+        label: schema.name,
+        kind: 'schema',
+        insertText: quote(schema.name),
+        detail: 'schema',
+        group: 0,
+      });
+    }
+  } else if (context.qualifier.length === 2) {
+    const schema = catalog.schemas.find(
+      (candidate) => second !== undefined && sameIdentifier(candidate.name, second),
+    );
+    for (const table of schema?.tables ?? []) {
+      drafts.push({
+        label: table,
+        kind: 'table',
+        insertText: quote(table),
+        detail: catalog.detail,
+        group: 0,
+      });
+    }
+  }
+  return true;
+}
+
 async function qualifiedRelationDrafts(env: Env): Promise<void> {
+  if (foreignDrafts(env)) return;
   const { context, lookup } = env;
   const columnPath = context.position === 'column-path';
   const named = await namedBy(

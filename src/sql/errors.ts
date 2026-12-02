@@ -13,13 +13,27 @@ import type { StorageContext } from '../storage/diagnose';
 
 export type SessionMode = 'read-write' | 'read-only';
 
+/**
+ * What an optional module adds to the words about a refused sign-in of the lake when the refusal may come from its own data,
+ * whose keys the lake's do not fix (#381): the error of its extension that says so, and where its keys are changed.
+ */
+export interface ModuleRefusal {
+  readonly pattern: RegExp;
+  readonly text: string;
+}
+
 export interface SqlErrorContext {
   readonly mode: SessionMode;
-  readonly kind: ConnectionKind;
+  /** The kind of the lake; absent for a session without one (#185). */
+  readonly kind?: ConnectionKind;
   /** The secret-free `data_path` of the catalog, when known; it tells catalog files from other files. */
   readonly dataPath?: string;
   /** The storage of the connection, which words where to fix a refused sign-in; the machine's S3 settings if absent. */
   readonly storage?: StorageContext;
+  /** The words for a refused sign-in of the store of a session whose keys are not the machine's S3 settings; they replace those. */
+  readonly refusedText?: string;
+  /** What a module of the session adds to the words about the lake for a refusal that may come from its data. */
+  readonly moduleRefusal?: ModuleRefusal | undefined;
 }
 
 interface TranslatedError {
@@ -40,6 +54,22 @@ const READ_ONLY_TEXT =
 // DuckDB 2.0, DuckLake, PostgreSQL and S3 messages, tried in this order.
 // Long PostgreSQL messages carry SQL and values and are never passed on.
 const RULES: readonly Rule[] = [
+  {
+    // A transaction writes to one attached database only: the lake and the catalog of an optional module (#175).
+    pattern:
+      /Attempting to write to database "([^"]+)" in a transaction that has already modified database "([^"]+)"/,
+    code: 'QUERY_FAILED',
+    text: ([, database, earlier]) =>
+      `One transaction changes one database only: it changed "${earlier}" before it reached "${database}". Run the statements one by one, outside a transaction.`,
+  },
+  {
+    // An attached database of the same name as a schema of the default catalog, which DuckDB names in the path it
+    // suggests: a name of two parts could be either (#221).
+    pattern: /Ambiguous reference to catalog or schema "([^"]+)" - use a fully qualified path like '([^']+)'/,
+    code: 'QUERY_FAILED',
+    text: ([, name, schema]) =>
+      `"${name}" is an attached database and the schema ${schema}, so a name of two parts that starts with it is ambiguous. Write all three parts: ${schema}.<table> for the schema, ${name}.<schema>.<table> for the database.`,
+  },
   {
     // The type is that of the prepared statement ("EXECUTE" for a statement of a script), so it says nothing useful.
     pattern:
@@ -154,7 +184,10 @@ export function translateSqlError(raw: string, context: SqlErrorContext): Transl
   // The storage refused the sign-in (S3 keys, Azure token, SAS or role): where to fix it depends on the storage.
   const problem = storeProblemOf(raw, context.storage?.kind);
   if (problem !== undefined && SIDE[problem] === 'sign-in') {
-    return { code: 'AUTH_FAILED', message: refusedText(context.storage ?? { perConnection: false }) };
+    const lake = context.refusedText ?? refusedText(context.storage ?? { perConnection: false });
+    // The message does not say which catalog refused: a catalog of a module may sign in as the lake, so the lake's words stay.
+    const module = context.moduleRefusal?.pattern.test(raw) ? ` ${context.moduleRefusal.text}` : '';
+    return { code: 'AUTH_FAILED', message: `${lake}${module}` };
   }
   return { code: 'QUERY_FAILED', message: raw.split(/\r?\n/)[0] ?? raw };
 }

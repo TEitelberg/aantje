@@ -72,7 +72,6 @@ function orphansScript(options: LakeOptions | null | undefined): string[] {
   const empty = typeof value === 'string' && !hasValue(value);
   return [
     '-- Deletes files in the data path that the catalog does not know. WARNING: a writer that is running at the moment (for example Sail) may have uploaded files that it has not committed yet, and deleting them breaks its commit. Keep the age longer than its longest write.',
-    READ_ONLY_NOTE,
     DRY_RUN_NOTE,
     empty
       ? `-- The option delete_older_than of the lake is empty, and a call without older_than then fails. So the calls here name an age of ${DEFAULT_DELETE_OLDER_THAN}, what DuckLake uses when the option is not set; edit it, or set the option and make the script again.`
@@ -80,9 +79,6 @@ function orphansScript(options: LakeOptions | null | undefined): string[] {
     ...destructiveCalls('ducklake_delete_orphaned_files', empty ? ORPHANS_DEFAULT_AGE : undefined),
   ];
 }
-
-// DuckLake deletes these files before it checks the READ_ONLY attachment (see docs/en/sql-session.md).
-const READ_ONLY_NOTE = '-- This deletes files even in a read-only session.';
 
 const DRY_RUN_NOTE =
   '-- The call that is not commented out is a dry run: it only lists what would be affected. To do it for real, run the commented call instead.';
@@ -130,7 +126,6 @@ export function lakeScript(
     case 'cleanup':
       return [
         '-- Deletes data files that no snapshot needs any more (after a merge, a rewrite or expired snapshots). WARNING: deleted files cannot be restored.',
-        READ_ONLY_NOTE,
         '-- The call that is not commented out is a dry run: it lists the files that would be deleted now and deletes nothing. Without older_than it uses the option delete_older_than of the lake (2 days when the lake sets none), so it lists only the scheduled files that are at least that old. Files scheduled more recently are not listed and wait.',
         '-- To delete the listed files, remove the "-- " in front of the first commented call. The second commented call deletes every scheduled file at once, however recent (cleanup_all => true).',
         '-- Another age: add older_than => now() - INTERVAL 7 DAY to a call. The pages of aantje show how many files are ready now and how many wait.',

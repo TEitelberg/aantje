@@ -1,8 +1,11 @@
+import { createHash } from 'node:crypto';
 import * as vscode from 'vscode';
+import { registerGuarded } from '../command.vscode';
 import type { Register } from '../command.vscode';
 import type { ConnectionProfile } from '../connections/profile';
 import type { ConnectionStore } from '../connections/store';
 import { userMessageOf } from '../errors';
+import { isShape, isString } from '../guards';
 import type { Logger } from '../log';
 import { withCancel } from '../progress.vscode';
 import { scriptOf } from '../script-templates';
@@ -10,9 +13,9 @@ import { openScript } from '../script.vscode';
 import { maxRowsOf } from '../data/settings';
 import type { CatalogTree } from '../tree/model';
 import { holdsFileExclusively, QueryEditors } from './editor';
-import type { ExplorerPort, QueryUi, SessionAttachment } from './editor';
-import { queryMenuItems, queryStatusContent } from './editor-status';
-import { activeSqlEditor, documentKey, documentOfKey, editorOf } from './glue.vscode';
+import type { ExplorerPort, ModuleConnectionRef, QueryUi, SessionAttachment } from './editor';
+import { connectStatusContent, queryMenuItems, queryStatusContent } from './editor-status';
+import { activeSqlEditor, documentKey, documentOfKey, editorOf, isSqlDocument } from './glue.vscode';
 import { askParameterValues } from './parameters.vscode';
 import type { QueryHistory } from './history';
 import type { LanguageService } from './language';
@@ -20,7 +23,12 @@ import type { ResultsView } from './results';
 import { runSettingsOf } from './run-guards';
 import { guardUi } from './run-guards.vscode';
 import { scriptToRun } from './script';
-import { openEditorSession } from './session';
+import { openEditorSession } from './editor-session';
+import type { SessionAddOn } from './editor-session';
+import type { SessionMode, SqlSession } from './session';
+import { optionalConnections } from '../optional/connections';
+import { connectionOf } from '../optional/context';
+import type { OptionalService } from '../optional/types.vscode';
 
 interface QueryEnv {
   readonly editors: QueryEditors;
@@ -47,7 +55,17 @@ export async function openForConnection(
   connectionId: string,
   attach?: SessionAttachment,
 ): Promise<void> {
-  await openScript(text, (document) => editors.associate(editorOf(document), connectionId, attach));
+  await openDocumentFor(editors, text, connectionId, attach);
+}
+
+/** Like `openForConnection`, and gives the document, for a command that keeps to it. */
+export function openDocumentFor(
+  editors: QueryEditors,
+  text: string,
+  connectionId: string,
+  attach?: SessionAttachment,
+): Promise<vscode.TextDocument> {
+  return openScript(text, (document) => editors.associate(editorOf(document), connectionId, attach));
 }
 
 export function createQueryUi(): QueryUi {
@@ -57,7 +75,10 @@ export function createQueryUi(): QueryUi {
       const picked = await vscode.window.showQuickPick(
         profiles.map((profile) => ({
           label: profile.name,
-          description: `${profile.kind}${profile.readOnly ? ' · read-only' : ''}`,
+          description:
+            profile.kind === 'module'
+              ? profile.module
+              : `${profile.kind}${profile.readOnly ? ' · read-only' : ''}`,
           id: profile.id,
         })),
         {
@@ -106,6 +127,55 @@ const showResults = (results: QueryEnv['results'], shown?: boolean) => (): void 
   results.collapse(key, !(shown ?? results.isCollapsed(key)));
 };
 
+type QueryState = NonNullable<ReturnType<QueryEditors['state']>>;
+
+/**
+ * The status bar item of the active editor: the session of a SQL editor with a connection (a click opens its menu),
+ * Connect to DuckLake in a SQL editor without one (a click selects one, #139), nothing in any other editor.
+ */
+function showStatus(
+  item: vscode.StatusBarItem,
+  document: vscode.TextDocument | undefined,
+  state: QueryState | undefined,
+): void {
+  if (!state && !(document && isSqlDocument(document))) {
+    item.hide();
+    return;
+  }
+  const content = state ? queryStatusContent(state) : connectStatusContent();
+  item.text = content.text;
+  item.tooltip = content.tooltip;
+  item.command = state ? 'aantje.queryMenu' : 'aantje.selectQueryConnection';
+  item.show();
+}
+
+const isUriArg = isShape({ uri: isString }) as (value: unknown) => value is { uri: string };
+
+/** The document that a command names (a URI, or `{ uri }` from a lens), else the active SQL editor's. */
+function documentOfArg(arg: unknown): vscode.TextDocument | undefined {
+  const named = arg instanceof vscode.Uri ? arg.toString() : isUriArg(arg) ? arg.uri : undefined;
+  return named === undefined ? activeSqlEditor()?.document : documentOfKey(named);
+}
+
+/**
+ * Open in aantje Query... of the file explorer: opens the SQL file and binds it to the connection that the user picks.
+ * Declining the pick leaves the file open without a connection.
+ */
+async function openFileInQuery(editors: QueryEditors, uri: unknown): Promise<void> {
+  if (!(uri instanceof vscode.Uri)) {
+    void vscode.window.showInformationMessage(
+      'Right-click a .sql file in the Explorer to open it in a query.',
+    );
+    return;
+  }
+  const opened = await vscode.workspace.openTextDocument(uri);
+  const document =
+    opened.languageId === 'sql' ? opened : await vscode.languages.setTextDocumentLanguage(opened, 'sql');
+  await vscode.window.showTextDocument(document);
+  const id = await editors.pickConnection(true);
+  if (id) await editors.associate(editorOf(document), id);
+}
+
 /** Registers the SQL editor commands, status bar item and context keys; decisions live in `editor.ts`. */
 export function registerQueryEditor(env: QueryEnv): vscode.Disposable[] {
   const { editors, tree, store, logger, register, setContext, results } = env;
@@ -126,28 +196,21 @@ export function registerQueryEditor(env: QueryEnv): vscode.Disposable[] {
     100,
   );
   statusItem.name = 'aantje SQL Session';
-  statusItem.command = 'aantje.queryMenu';
 
   const update = (): void => {
     const document = vscode.window.activeTextEditor?.document;
     const state = document?.languageId === 'sql' ? editors.state(documentKey(document)) : undefined;
     setContext('aantje.queryEditor', state !== undefined);
     setContext('aantje.queryRunning', state?.running === true);
-    if (!state) {
-      statusItem.hide();
-      return;
-    }
-    const content = queryStatusContent(state);
-    statusItem.text = content.text;
-    statusItem.tooltip = content.tooltip;
-    statusItem.show();
+    showStatus(statusItem, document, state);
   };
 
   const associate = (document: vscode.TextDocument, connectionId: string): Promise<void> =>
     editors.associate(editorOf(document), connectionId);
 
-  const selectConnection = async (): Promise<void> => {
-    const document = activeSqlEditor()?.document;
+  // From the lens of a document or with its URI: that document; from the palette or a menu: the active SQL editor.
+  const selectConnection = async (arg?: unknown): Promise<void> => {
+    const document = documentOfArg(arg);
     const id = document && (await editors.pickConnection(true));
     if (document && id) await associate(document, id);
   };
@@ -182,6 +245,9 @@ export function registerQueryEditor(env: QueryEnv): vscode.Disposable[] {
     }),
 
     register('aantje.selectQueryConnection', selectConnection),
+    // The button in the title of a SQL editor without a connection; VS Code hands it the URI of that editor.
+    register('aantje.connectToDuckLake', selectConnection),
+    registerGuarded(logger, 'aantje.openFileInQuery', (uri) => openFileInQuery(editors, uri)),
 
     register('aantje.runQuery', async () => {
       const editor = activeSqlEditor();
@@ -241,28 +307,78 @@ export function registerQueryEditor(env: QueryEnv): vscode.Disposable[] {
   ];
 }
 
+/** What add-ons give a session, as a hash: their statements and catalogs; the secrets in them are never kept or shown. */
+function addOnsSignature(addOns: readonly SessionAddOn[]): string {
+  return createHash('sha256')
+    .update(JSON.stringify(addOns.map(({ statements, catalogs }) => [statements, catalogs ?? []])))
+    .digest('hex');
+}
+
 /**
  * The editors of a window: the profiles and the data access of the connections, the results panel that the window
- * shows now, and the settings of a run as VS Code holds them.
+ * shows now, and the settings of a run as VS Code holds them. `optional` is asked for its add-ons whenever a session opens: what optional
+ * modules add to it.
  */
 export function createQueryEditors(
   {
     store,
     dataAccess,
     history,
+    optional,
   }: {
     readonly store: Pick<ConnectionStore, 'list' | 'get'>;
     readonly dataAccess: Parameters<typeof openEditorSession>[0];
     readonly history: QueryHistory;
+    readonly optional?: Pick<OptionalService, 'addOns'>;
   },
   results: { current: ResultsView },
   service: Pick<LanguageService, 'tokenize'>,
   explorer: ExplorerPort,
 ): QueryEditors {
-  return new QueryEditors({
-    profiles: { list: () => store.list(), get: (id) => store.get(id) },
+  // The connections of the optional modules follow those of the lakes (#185); their sessions open in the module.
+  const modules = (): ModuleConnectionRef[] =>
+    optionalConnections.list().map((connection) => ({ kind: 'module', ...connection }));
+  // What the modules gave each session, and the count of the changes of it (#397): a change closes the sessions that the
+  // modules would now give something else, not those it does not touch (#424); a session that was opening across a change
+  // opens again, so that none keeps what a module gave before.
+  const given = new WeakMap<
+    SqlSession,
+    { readonly profile: ConnectionProfile; readonly signature: string }
+  >();
+  let changes = 0;
+  const openSession = async (
+    profile: ConnectionProfile,
+    mode: SessionMode,
+    signal: AbortSignal,
+    attach?: SessionAttachment & { readonly profile: ConnectionProfile },
+  ): Promise<SqlSession> => {
+    const at = changes;
+    const addOns = (await optional?.addOns({ place: 'editor', connection: connectionOf(profile) })) ?? [];
+    const session = await openEditorSession(dataAccess, profile, mode, signal, attach, addOns);
+    if (at !== changes) {
+      await session.close();
+      return openSession(profile, mode, signal, attach);
+    }
+    // A session that got nothing keeps what it has: a transaction is not rolled back for what a module could give later (#397).
+    if (addOns.length > 0) given.set(session, { profile, signature: addOnsSignature(addOns) });
+    return session;
+  };
+  /** Whether the modules would now give a session another statement or catalog than they gave it (#424). */
+  const differs = async (session: SqlSession): Promise<boolean> => {
+    const known = given.get(session);
+    if (!known) return false;
+    const now = (await optional?.addOns({ place: 'editor', connection: connectionOf(known.profile) })) ?? [];
+    return addOnsSignature(now) !== known.signature;
+  };
+  const editors = new QueryEditors({
+    profiles: {
+      list: () => [...store.list(), ...modules()],
+      get: (id) => store.get(id) ?? modules().find((connection) => connection.id === id),
+    },
+    openModuleSession: (connection, signal) =>
+      optionalConnections.openSession(connection.id, 'editor', signal),
     tokenize: (text) => service.tokenize(text),
-    openSession: (...args) => openEditorSession(dataAccess, ...args),
+    openSession,
     results: {
       begin: (target, script) => results.current.begin(target, script),
       event: (target, event) => results.current.event(target, event),
@@ -275,4 +391,9 @@ export function createQueryEditors(
     runSettings: () => runSettingsOf((key) => vscode.workspace.getConfiguration('aantje').get<unknown>(key)),
     history,
   });
+  optionalConnections.onDidChange(() => {
+    changes += 1;
+    void editors.profilesChanged((session) => differs(session));
+  });
+  return editors;
 }

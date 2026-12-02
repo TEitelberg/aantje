@@ -8,6 +8,8 @@ import type { ConnectionStore } from '../connections/store';
 import { createWizardUi } from '../connections/ports.vscode';
 import type { Tokenize } from '../ddl-script/check';
 import type { GridPanels } from '../grid/grid.vscode';
+import type { GridHeading } from '../grid/protocol';
+import { reportHeading } from '../shell/report-heading';
 import { buildNotebook } from '../notebook/build';
 import { openNotebook } from '../notebook/open.vscode';
 import { timeTravelUi } from '../pick.vscode';
@@ -50,8 +52,8 @@ export interface DataActions {
    * that the session of the document attaches read-only.
    */
   readonly openSql: (connectionId: string, text: string, attach?: SessionAttachment) => Promise<void>;
-  /** Shows rows that a command read itself (Data Compare) in the grid panel of `key`. */
-  readonly showGrid: (key: string, title: string, data: GridData) => void;
+  /** Shows rows that a command read itself (Data Compare) in the grid panel of `key`, under `heading`. */
+  readonly showGrid: (key: string, title: string, data: GridData, heading?: GridHeading) => void;
   /** The data access of a connection at the snapshot (undefined: the latest), for an engine with several lakes. */
   readonly accessOf: (profile: ConnectionProfile, snapshot: SnapshotId | undefined) => Promise<DataAccess>;
   /**
@@ -111,7 +113,11 @@ export function createDataActions(env: DataActionsEnv): DataActions {
     const { data } = await read(target, undefined, `Reading the changes of ${name}...`, (access, signal) =>
       readChanges(access, relation.table, range, signal),
     );
-    env.grid.show(changesKey(relation, range), changesTitle(relation, profile.name, range), data);
+    // The header of the grid names it as its menu does, with the range and the connection below (#161).
+    env.grid.show(changesKey(relation, range), changesTitle(relation, profile.name, range), data, undefined, {
+      title: reportHeading('Show Changes', name),
+      subtitle: `@${range.from} → @${range.to} · ${profile.name}`,
+    });
   };
 
   const createNotebook: DataActions['createNotebook'] = async (target, pinned, shown) => {
@@ -144,7 +150,7 @@ export function createDataActions(env: DataActionsEnv): DataActions {
     createNotebook,
     openSql: env.openSql,
     read,
-    showGrid: (key, title, data) => env.grid.show(key, title, data),
+    showGrid: (key, title, data, heading) => env.grid.show(key, title, data, undefined, heading),
     accessOf: (profile, snapshot) => env.dataAccess(profile, snapshot),
   };
 }

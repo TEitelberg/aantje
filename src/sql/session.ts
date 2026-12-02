@@ -1,12 +1,9 @@
+import { foldIdentifier, quoteLiteral } from '../catalog/ddl';
 import type { Tip } from '../tips/model';
 import { stat } from 'node:fs/promises';
 import type * as Duckdb from '@duckdb/node-api';
-import { quoteIdentifier } from '../catalog/ddl';
-import { dataPathQuery, firstSchemaQuery, setupStatements, USE_LAKE } from '../data/attach';
+import { dataPathQuery, setupStatements, USE_LAKE } from '../data/attach';
 import type { AttachedLake } from '../data/attach';
-import type { ConnectionProfile } from '../connections/profile';
-import type { DataAccessFactory } from '../data/resolve';
-import type { SessionAttachment } from './editor';
 import { MISSING_LOCAL_FILE, MISSING_OBJECT, secretsOf } from '../data/errors';
 import type { Phase } from '../data/errors';
 import { kindOf, toGridValue } from '../data/grid-values';
@@ -14,6 +11,8 @@ import { closeAll, openLakeSession } from '../data/open-lake';
 import { startRenewal, tokenRenewals } from '../data/renewal';
 import { DEFAULT_MAX_ROWS } from '../data/settings';
 import type { DataAccess, GridColumn, GridValue } from '../data/types';
+import { appendRows } from '../duckdb/append';
+import type { AppendValue } from '../duckdb/append';
 import { interruptRepeatedly, loadEngine } from '../duckdb/engine';
 import type { Engine } from '../duckdb/engine';
 import { extensionFailure, firstLine, scrubbed } from '../duckdb/messages';
@@ -21,24 +20,27 @@ import { AantjeError, messageOf } from '../errors';
 import { maskSecrets } from '../secrets';
 import { storageContextOf } from '../storage/diagnose';
 import { translateSqlError } from './errors';
-import type { SessionMode, SqlErrorContext } from './errors';
+import { INVALIDATED_SESSION, invalidatedBy, refusal } from './invalidated';
+import type { ModuleRefusal, SessionMode, SqlErrorContext } from './errors';
 import {
   commits,
   commitsChange,
   controlsTransaction,
   inTransactionOf,
   setCommitMessageCall,
+  takesMessage,
 } from './commit-message';
 import type { CommitMessage } from './commit-message';
 import type { RunParameters } from './parameters';
 import { serializeSql } from './parser-engine';
 import { caretRange, withoutBom } from './script';
 import type { Range, ScriptStatement } from './script';
-import { bindValues, planScript, quackRunnable, SplitFailure } from './session-plan';
+import { bindValues, optionalFields, planScript, quackRunnable, SplitFailure } from './session-plan';
 import type { Planned, Runnable } from './session-plan';
 import { unfilteredWrite } from './statement-kind';
 import type { UnfilteredWrite } from './statement-kind';
 import { syntaxErrorsOf } from './syntax';
+import { useLake } from './use-lake';
 import type { Diagnostic } from './syntax';
 
 export type { SessionMode } from './errors';
@@ -57,6 +59,12 @@ export interface SqlSessionOptions {
    * Data Compare reads the source through one). Their tokens are not renewed.
    */
   readonly also?: readonly AttachedLake[];
+  /** Further secrets that the session masks, such as the key that an add-on hands over (`editor-session.ts`). */
+  readonly secrets?: readonly string[];
+  /** The catalogs that optional modules attach to the session (`SessionAddOn`), by the alias they use in SQL (#175). */
+  readonly moduleCatalogs?: readonly string[];
+  /** How a module words a refusal of the storage that comes from its data (`SessionAddOn.refusal`). */
+  readonly moduleRefusal?: ModuleRefusal | undefined;
 }
 
 export interface RunOptions {
@@ -98,6 +106,8 @@ export type SqlEvent =
       readonly offset: number;
       /** The statement may change the catalog, judged by its tokens (`statement-kind.ts`). */
       readonly changesCatalog: boolean;
+      /** The statement changes a catalog that an optional module attached, and not the lake (#175). */
+      readonly changesModule?: boolean;
       /** The names of the parameters (`$name`, `{{name}}`) that the statement uses; `sql` keeps the placeholders. */
       readonly parameters?: readonly string[];
       /**
@@ -105,6 +115,8 @@ export type SqlEvent =
        * summary of its columns or Aggregate in DuckDB.
        */
       readonly readsOnly?: boolean;
+      /** The folded names of the functions that the statement calls, which offer the buttons of the modules (`calledFunctions`). */
+      readonly calls?: readonly string[];
     }
   | {
       readonly kind: 'resultSet';
@@ -147,13 +159,33 @@ export interface SqlSession {
   /** Follows the statements; after a failure inside a transaction it asks the engine. */
   readonly inTransaction: TransactionState;
   /**
+   * DuckDB invalidated the database of the session after a fatal error (an INTERNAL or FATAL error): it refuses every
+   * statement from then on, whatever the statement, so the session runs nothing more and is only to be closed. Ordinary
+   * errors, also those inside a transaction, leave it false.
+   */
+  readonly invalidated: boolean;
+  /**
    * Runs the statements in order and reports each as `start`, then `resultSet` or `message`; an `error` stops the script.
    * A script that does not parse runs nothing. A `run` while another is active, or on a closed session, throws.
    * The events name the statements and positions of the script as written, also where `parameters` replaced text.
    */
   run(script: string, options?: RunOptions): AsyncIterable<SqlEvent>;
+  /**
+   * Appends rows to a temporary table of the session (`CREATE TEMP TABLE`) with DuckDB's appender, without SQL text, so
+   * that many numbers cost no parsing (#204). Only a temporary table: the lake is written by statements, with their
+   * commit message. Throws while a script runs, and on a closed session.
+   */
+  appendTemporary(table: string, rows: readonly (readonly AppendValue[])[]): Promise<void>;
   /** Interrupts the active statement and skips the rest; does nothing when idle. */
   cancel(): void;
+  /**
+   * Lets DuckDB refuse every file and URL but the data path of the lake, the temporary directory of the session, the
+   * directory of the extensions and `directories` (`enable_external_access = false` with `allowed_directories`): whatever
+   * the SQL names, the engine
+   * answers with a permission error. The setting cannot be switched back. The extensions and the add-ons must be loaded
+   * before it, as nothing can be loaded after it.
+   */
+  restrictFiles(directories?: readonly string[]): Promise<void>;
   /** Rolls back an open transaction, then closes the connections and the instance. */
   close(): Promise<void>;
   /** The text with the secrets of the connection masked, as in the session's own messages. */
@@ -174,6 +206,7 @@ type RunPlan = Limits & Pick<RunOptions, 'confirmUnfiltered' | 'commitMessage'>;
 // How long the count of the rows that an UPDATE or DELETE without WHERE hits may take before the question goes without.
 const COUNT_WAIT_MS = 3000;
 
+const BUSY = 'Another script is still running in this session. Wait for it or cancel it.';
 const STARTS_TRANSACTION = new Set(['BEGIN', 'START']);
 const ENDS_TRANSACTION = new Set(['COMMIT', 'END', 'ROLLBACK', 'ABORT']);
 
@@ -193,7 +226,8 @@ export async function openSqlSession(options: SqlSessionOptions): Promise<SqlSes
   }
   const engine = await loadEngine();
   const also = options.also ?? [];
-  const secrets = [access, ...also.map((lake) => lake.access)].flatMap(secretsOf);
+  const lakes = [access, ...also.map((lake) => lake.access)];
+  const secrets = [...lakes.flatMap(secretsOf), ...(options.secrets ?? [])];
   return openLakeSession({
     engine,
     access,
@@ -215,37 +249,10 @@ export async function openSqlSession(options: SqlSessionOptions): Promise<SqlSes
         parser,
         temporary,
         secrets,
+        moduleCatalogs: options.moduleCatalogs ?? [],
+        moduleRefusal: options.moduleRefusal,
       }),
     fail: (cause, phase) => openError(cause, phase, access, mode, secrets),
-  });
-}
-
-/**
- * The session of a SQL document: its connection at the newest snapshot, and the connection it attaches as well (the
- * source of Script as Update of Data Compare), read-only under its alias, its storage secret limited to its data path.
- */
-export async function openEditorSession(
-  dataAccess: DataAccessFactory,
-  profile: ConnectionProfile,
-  mode: SessionMode,
-  signal: AbortSignal,
-  attach?: SessionAttachment & { readonly profile: ConnectionProfile },
-): Promise<SqlSession> {
-  return openSqlSession({
-    access: await dataAccess(profile, undefined),
-    mode,
-    signal,
-    also:
-      attach === undefined
-        ? []
-        : [
-            {
-              access: await dataAccess(attach.profile, undefined),
-              alias: attach.alias,
-              scope: attach.dataPath,
-              atSnapshot: false,
-            },
-          ],
   });
 }
 
@@ -254,17 +261,6 @@ function exists(path: string): Promise<boolean> {
     () => true,
     () => false,
   );
-}
-
-// `USE lake` fails for a lake without the schema `main`; its first schema becomes the default then.
-async function useLake(connection: Duckdb.DuckDBConnection): Promise<void> {
-  try {
-    await connection.run(USE_LAKE);
-  } catch (error) {
-    const first = (await connection.runAndReadAll(firstSchemaQuery())).getRowsJson()[0]?.[0];
-    if (typeof first !== 'string') throw error;
-    await connection.run(`${USE_LAKE}.${quoteIdentifier(first)}`);
-  }
 }
 
 function openError(
@@ -294,9 +290,10 @@ function openError(
   );
 }
 
-interface LiveSessionOptions {
+export interface LiveSessionOptions {
   readonly engine: Engine;
-  readonly access: DataAccess;
+  /** The lake of the session; absent for a session of a module connection, which has none (#185). */
+  readonly access?: DataAccess;
   readonly mode: SessionMode;
   readonly maxRows: number;
   readonly instance: Duckdb.DuckDBInstance;
@@ -306,10 +303,16 @@ interface LiveSessionOptions {
   readonly temporary: { readonly temp_directory: string };
   /** Every secret of the lakes of the session, masked in what it reports. */
   readonly secrets: readonly string[];
+  readonly moduleCatalogs: readonly string[];
+  readonly moduleRefusal?: ModuleRefusal | undefined;
+  /** Where the keys of a session without a lake are changed, for a refusal of its store (#399). */
+  readonly refusedText?: string | undefined;
 }
 
-class LiveSession implements SqlSession {
+/** The session over an open engine; `openSqlSession` and `openModuleSession` make one. */
+export class LiveSession implements SqlSession {
   inTransaction: TransactionState = 'none';
+  invalidated = false;
   private scriptActive = false;
   // The running statement plus its transaction check; never rejects.
   private executing: Promise<unknown> = Promise.resolve();
@@ -324,6 +327,9 @@ class LiveSession implements SqlSession {
   private azureRefresh: NodeJS.Timeout | undefined;
   private readonly context: SqlErrorContext;
   private readonly secrets: string[];
+  private readonly moduleCatalogs: ReadonlySet<string>;
+  /** Whether a lake is attached: without one no run asks for a commit message, there is nowhere to write it. */
+  private readonly lake: boolean;
   readonly mode: SessionMode;
   private readonly engine: Engine;
   private readonly maxRows: number;
@@ -342,24 +348,19 @@ class LiveSession implements SqlSession {
       parser: this.parser,
       temporary: this.temporary,
     } = options);
-    this.context = {
-      mode: options.mode,
-      kind: options.access.profile.kind,
-      storage: storageContextOf(options.access.storage),
-    };
+    const { access } = options;
+    this.lake = access !== undefined;
+    const { mode, moduleRefusal, refusedText } = options;
+    this.context = access
+      ? { mode, kind: access.profile.kind, storage: storageContextOf(access.storage), moduleRefusal }
+      : { mode, moduleRefusal, refusedText };
     this.secrets = [...options.secrets];
-    this.keepAzureTokenFresh(options.access);
+    this.moduleCatalogs = new Set(options.moduleCatalogs.map((name) => foldIdentifier(name)));
+    if (access) this.keepAzureTokenFresh(access);
   }
 
   async *run(script: string, options: RunOptions = {}): AsyncGenerator<SqlEvent> {
-    if (this.closing) throw new AantjeError('QUERY_FAILED', 'The SQL session is closed.');
-    if (this.scriptActive) {
-      throw new AantjeError(
-        'QUERY_FAILED',
-        'Another script is still running in this session. Wait for it or cancel it.',
-      );
-    }
-    this.scriptActive = true;
+    this.claim();
     this.cancelRequested = false;
     const abort = (): void => this.cancel();
     options.signal?.addEventListener('abort', abort, { once: true });
@@ -378,6 +379,60 @@ class LiveSession implements SqlSession {
       this.stopInterrupt = undefined;
       this.scriptActive = false;
     }
+  }
+
+  async appendTemporary(table: string, rows: readonly (readonly AppendValue[])[]): Promise<void> {
+    this.claim();
+    try {
+      await appendRows(this.engine, this.connection, { catalog: 'temp', schema: 'main', table }, rows);
+    } catch (cause) {
+      this.invalidated = await invalidatedBy(this.connection, this.scrubbed(cause));
+      throw new AantjeError('QUERY_FAILED', this.scrubbed(cause), { cause });
+    } finally {
+      this.scriptActive = false;
+    }
+  }
+
+  async restrictFiles(directories: readonly string[] = []): Promise<void> {
+    this.claim();
+    try {
+      let dataPath: unknown;
+      if (this.lake) {
+        try {
+          dataPath = (await this.connection.runAndReadAll(dataPathQuery())).getRowsJson()[0]?.[0];
+        } catch {
+          // A lake that does not say its data path gets none: its data files then refuse, which is the safe answer.
+        }
+      }
+      // The directory of the extensions stays readable: `duckdb_extensions()` lists it, and the checks of the tools ask for
+      // the version of the DuckLake extension. Nothing can be loaded from it once the files are restricted.
+      let extensions: unknown;
+      try {
+        extensions = (
+          await this.connection.runAndReadAll("SELECT current_setting('extension_directory')")
+        ).getRowsJson()[0]?.[0];
+      } catch {
+        // No such setting: nothing to allow.
+      }
+      const allowed = [dataPath, this.temporary.temp_directory, extensions, ...directories]
+        .filter((path): path is string => typeof path === 'string' && path !== '')
+        .map((path) => path.replaceAll('\\', '/'));
+      await this.connection.run(`SET allowed_directories = [${allowed.map(quoteLiteral).join(', ')}]`);
+      await this.connection.run('SET enable_external_access = false');
+    } catch (cause) {
+      this.invalidated = await invalidatedBy(this.connection, this.scrubbed(cause));
+      throw new AantjeError('QUERY_FAILED', this.scrubbed(cause), { cause });
+    } finally {
+      this.scriptActive = false;
+    }
+  }
+
+  // One script or append at a time, and none on a closed session.
+  private claim(): void {
+    if (this.closing) throw new AantjeError('QUERY_FAILED', 'The SQL session is closed.');
+    if (this.invalidated) throw new AantjeError('QUERY_FAILED', INVALIDATED_SESSION);
+    if (this.scriptActive) throw new AantjeError('QUERY_FAILED', BUSY);
+    this.scriptActive = true;
   }
 
   cancel(): void {
@@ -427,8 +482,10 @@ class LiveSession implements SqlSession {
     let cellsLeft = plan.maxCells;
     let statements: Planned[];
     try {
-      statements = await planScript(this.parser, script, parameters);
+      statements = await planScript(this.parser, script, parameters, this.moduleCatalogs);
     } catch (cause) {
+      // The planning of every script fails on a database that DuckDB invalidated, also when no statement of the session did it.
+      this.invalidated = await invalidatedBy(this.connection, this.scrubbed(cause));
       yield await this.splitFailure(script, cause);
       return;
     }
@@ -451,7 +508,7 @@ class LiveSession implements SqlSession {
         sql: statement.sql,
         offset: statement.offset,
         changesCatalog: statement.changesCatalog,
-        ...(statement.parameters.length > 0 ? { parameters: statement.parameters } : {}),
+        ...optionalFields(statement),
         readsOnly: statement.readsOnly,
       };
       if (this.cancelRequested || !(await this.confirmed(statement, index, confirmUnfiltered))) {
@@ -474,7 +531,7 @@ class LiveSession implements SqlSession {
     ask: RunOptions['commitMessage'],
   ): Promise<CommitMessage | null> {
     const start = { inTransaction: this.inTransaction, changed: this.transactionChanged };
-    if (!ask || this.cancelRequested || !commitsChange(statements, start)) return null;
+    if (!ask || !this.lake || this.cancelRequested || !commitsChange(statements, start)) return null;
     const answer = await ask();
     if (answer === undefined) this.cancelRequested = true;
     return answer ?? null;
@@ -529,12 +586,14 @@ class LiveSession implements SqlSession {
   ): Promise<{ event: SqlEvent; failed: boolean }> {
     let event: SqlEvent;
     let failed = false;
+    let error = '';
     let runnable: Runnable = statement;
-    const { keyword, changesCatalog } = statement;
+    const { keyword } = statement;
+    const message = takesMessage(statement);
     const call = limits.commit ? setCommitMessageCall(limits.commit) : undefined;
     // A statement that commits itself runs in a transaction of its own, which gets the message.
     const own =
-      call !== undefined && changesCatalog && this.inTransaction === 'none' && !controlsTransaction(keyword);
+      call !== undefined && message && this.inTransaction === 'none' && !controlsTransaction(keyword);
     // The COMMIT of a transaction that changed something: the message goes right before it.
     const before =
       call !== undefined && commits(keyword) && this.inTransaction === 'open' && this.transactionChanged;
@@ -555,6 +614,7 @@ class LiveSession implements SqlSession {
       event = own && call ? await inTransactionOf(call, run, work) : await work();
     } catch (cause) {
       failed = true;
+      error = this.scrubbed(cause);
       event = await this.failure(cause, statement, runnable, index, rest);
     } finally {
       // Nothing may interrupt the transaction probe below.
@@ -562,9 +622,13 @@ class LiveSession implements SqlSession {
       this.stopInterrupt?.();
       this.stopInterrupt = undefined;
     }
-    if (!failed && changesCatalog && this.inTransaction === 'open') this.transactionChanged = true;
+    if (!failed && message && this.inTransaction === 'open') this.transactionChanged = true;
+    // DuckDB turns the COMMIT of an aborted transaction into a rollback and reports no error.
+    if (!failed && commits(keyword) && this.inTransaction === 'aborted' && event.kind === 'message') {
+      event = { ...event, text: 'The transaction was rolled back because an earlier statement failed.' };
+    }
     // A COMMIT whose message could not be set did not run: the transaction is still there.
-    await this.trackTransaction(started ? keyword : '', failed);
+    await this.trackTransaction(started ? keyword : '', failed, error);
     return { event, failed };
   }
 
@@ -669,7 +733,7 @@ class LiveSession implements SqlSession {
 
   // The data path is queried only for a missing file; inside a failed transaction the query fails and the text says less.
   private async contextFor(raw: string): Promise<SqlErrorContext> {
-    if (!MISSING_OBJECT.test(raw) && !MISSING_LOCAL_FILE.test(raw)) {
+    if (!this.lake || (!MISSING_OBJECT.test(raw) && !MISSING_LOCAL_FILE.test(raw))) {
       return this.context;
     }
     try {
@@ -687,8 +751,11 @@ class LiveSession implements SqlSession {
   }
 
   // A failed COMMIT or ROLLBACK also leaves no transaction. A failure inside an open one may have aborted it;
-  // only the engine knows, and it then refuses every statement.
-  private async trackTransaction(keyword: string, failed: boolean): Promise<void> {
+  // only the engine knows, and it then refuses every statement. The `error` of a failure may say that the database is gone.
+  private async trackTransaction(keyword: string, failed: boolean, error: string): Promise<void> {
+    this.invalidated = await invalidatedBy(this.connection, error);
+    // A dead database keeps the transaction state the session had: the editor tells the user what was lost with it.
+    if (this.invalidated) return;
     if (ENDS_TRANSACTION.has(keyword)) {
       this.inTransaction = 'none';
       this.transactionChanged = false;
@@ -696,12 +763,8 @@ class LiveSession implements SqlSession {
       this.inTransaction = 'open';
       this.transactionChanged = false;
     } else if (failed && this.inTransaction === 'open') {
-      try {
-        await this.connection.run('SELECT 1');
-      } catch (cause) {
-        if (cause instanceof Error && /Current transaction is aborted/.test(cause.message)) {
-          this.inTransaction = 'aborted';
-        }
+      if (/Current transaction is aborted/.test((await refusal(this.connection))?.text ?? '')) {
+        this.inTransaction = 'aborted';
       }
     }
   }

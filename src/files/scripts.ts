@@ -46,7 +46,7 @@ function levelPattern({ key }: FolderLevel): string {
  * The path or pattern the reader gets: one file with its glob characters escaped, or `folder/*suffix` with the part of
  * each level of subfolders in front of `*suffix`.
  */
-function sourcePattern(source: ImportSource): string {
+export function sourcePattern(source: ImportSource): string {
   if ('file' in source) {
     return escapeGlob(source.file);
   }

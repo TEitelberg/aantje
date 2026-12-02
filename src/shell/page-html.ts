@@ -1,4 +1,5 @@
 import { escapeHtml } from '../html-escape';
+import { logoMarkup } from './logo';
 
 interface WebviewHtmlOptions {
   /** A fresh random value for every page. */
@@ -7,7 +8,7 @@ interface WebviewHtmlOptions {
   readonly scriptUri: string;
   /** Scripts that run before it, e.g. `plan-client.js` of the results page. */
   readonly scriptsBefore?: readonly string[];
-  /** The webview address of the logo of aantje, written on the body (`data-logo`) for the header of a report. */
+  /** The webview address of the logo of aantje; the page gets the logo as an element of its own (`logoMarkup`), for the header of a report. */
   readonly logo?: string;
   readonly title: string;
   /** The stylesheet of the page, e.g. `GRID_CSS` of the grid or the stylesheet of a report kind. */
@@ -31,6 +32,11 @@ export function webviewHtml(options: WebviewHtmlOptions): string {
     "base-uri 'none'",
     "form-action 'none'",
   ].join('; ');
+  const scripts = [...(options.scriptsBefore ?? []), options.scriptUri].map(
+    (uri) => `<script nonce="${nonce}" src="${escapeHtml(uri)}"></script>`,
+  );
+  // The logo comes before the scripts, so that a page finds it when it builds its header.
+  const body = [...(options.logo === undefined ? [] : [logoMarkup(options.logo)]), ...scripts];
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -40,8 +46,8 @@ export function webviewHtml(options: WebviewHtmlOptions): string {
 <title>${escapeHtml(options.title)}</title>
 <style nonce="${nonce}">${options.css}</style>
 </head>
-<body${options.logo === undefined ? '' : ` data-logo="${escapeHtml(options.logo)}"`}>
-${[...(options.scriptsBefore ?? []), options.scriptUri].map((uri) => `<script nonce="${nonce}" src="${escapeHtml(uri)}"></script>`).join('\n')}
+<body>
+${body.join('\n')}
 </body>
 </html>
 `;

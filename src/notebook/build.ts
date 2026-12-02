@@ -373,7 +373,7 @@ function queryCell(table: TableRef): string[] {
 }
 
 function nextStepsCell(profile: ConnectionProfile): string[] {
-  // DuckDB 2.0.0 accepts READ_ONLY for Quack without enforcing it, and newer quack builds refuse it, so a Quack lake is
+  // DuckDB 2.0.0 accepted READ_ONLY for Quack without enforcing it, and DuckDB 2.0.1 refuses it, so a Quack lake is
   // attached without it.
   const readOnly =
     profile.kind === 'quack'

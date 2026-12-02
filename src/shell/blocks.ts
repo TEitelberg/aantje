@@ -84,7 +84,7 @@ export interface Header {
 }
 
 /**
- * The logo of aantje (when the page has its address), the title and the one-line summary below it, and the Refresh
+ * The logo of aantje (when the page has one), the title and the one-line summary below it, and the Refresh
  * (if the report can be re-read) and Open as Markdown (if it has one) buttons. The logo is decoration: the title next
  * to it is the heading of the page.
  */
@@ -120,13 +120,8 @@ export function pageHeader(context: PageContext, spec: HeaderSpec): Header {
   const titles = el('div', 'titles');
   titles.append(title, el('p', 'subtitle', spec.subtitle));
   const heading = el('div', 'heading');
-  if (context.logo !== undefined) {
-    const logo = el('img', 'aantje-logo');
-    logo.alt = '';
-    logo.setAttribute('aria-hidden', 'true');
-    logo.src = context.logo;
-    heading.append(logo);
-  }
+  const logo = context.logo?.();
+  if (logo) heading.append(logo);
   heading.append(titles);
   const element = el('header');
   element.append(heading, actions);

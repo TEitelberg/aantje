@@ -150,7 +150,7 @@ export function toolbar(groups: readonly (readonly HTMLElement[])[], status: HTM
 
 /**
  * A row that takes no space but holds the widest row number, so that the drawn rows cannot change the width of the
- * column of the numbers; the data columns have a fixed width.
+ * column of the numbers; the data columns have the width of the stylesheet or the one dragged (column-resize.ts).
  */
 export function sizerRow(rows: number): HTMLTableRowElement {
   const row = el('tr', 'sizer');

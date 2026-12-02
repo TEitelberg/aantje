@@ -3,6 +3,7 @@
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import * as esbuild from 'esbuild';
+import { esbuildOptional, moduleFolders } from './scripts/optional-module.mjs';
 import { writeNotices } from './scripts/notices.mjs';
 
 const require = createRequire(import.meta.url);
@@ -14,7 +15,12 @@ copyFileSync(require.resolve('sql.js/dist/sql-wasm.wasm'), 'dist/sql-wasm.wasm')
 // The certificate authorities of Amazon RDS, for the TLS check of a PostgreSQL catalog on RDS.
 copyFileSync('deploy/aws/rds-ca-bundle.pem', 'dist/rds-ca-bundle.pem');
 
+// A build carries optional modules only when OPTIONAL_MODULES names their folders or modules.json lists them
+// (scripts/optional-module.mjs).
+const optional = esbuildOptional(process.cwd(), moduleFolders());
+
 const options = {
+  plugins: optional,
   entryPoints: ['src/extension.ts'],
   outfile: 'dist/extension.js',
   bundle: true,
@@ -31,6 +37,7 @@ const options = {
 
 // The script of the data grid webview. It bundles only our own code, so it adds nothing to the notices.
 const gridClientOptions = {
+  plugins: optional,
   entryPoints: ['src/grid/client.ts'],
   outfile: 'dist/grid-client.js',
   bundle: true,

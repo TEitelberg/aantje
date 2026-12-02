@@ -2,6 +2,7 @@
 // the administrator after the stack. A role with `rds_iam` takes only IAM tokens, so the administrator keeps its
 // password login as the way in when IAM fails (after a reset of the master password in the RDS console). Free of the VS
 // Code API.
+import { quoteIdentifier } from '../catalog/ddl';
 
 /** The role of IAM database authentication; the output of the template names it when `IamAuthentication` is true. */
 export const IAM_ROLE = 'ducklake_iam';
@@ -17,8 +18,6 @@ export interface AdminConnection {
   readonly user: string;
   readonly password: string;
 }
-
-const quoteIdentifier = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 
 /**
  * Creates the role, lets it sign in with IAM and gives it the database, so that DuckLake creates its tables as that

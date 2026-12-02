@@ -134,7 +134,7 @@ fi
 # puts the connection profile next to the default settings.
 aantje_installed() {
     [ -f "$DEFAULTS_DIR/aantje-connections.json" ] || return 1
-    for dir in "$EXTENSIONS_DIR"/teitelberg.aantje-*; do
+    for dir in "$EXTENSIONS_DIR"/teitelberg.aantje-dev-*; do
         [ -d "$dir" ] && return 0
     done
     return 1
@@ -173,12 +173,14 @@ write_machine_settings() {
             rm -f "$quack_profile"
             log "note: no certificate of the Quack server found, the connection \"Oog Quack\" is not preconfigured"
         fi
+        # Further settings for write-machine-settings.py: a file, or nothing.
+        extra_settings=
         python "$DEFAULTS_DIR/write-machine-settings.py" "$DEFAULTS_DIR/machine-settings.json" \
             "$USER_DATA_DIR/Machine/settings.json" "$DEFAULTS_DIR/aantje-connections.json" \
-            $([ -f "$quack_profile" ] && echo "$quack_profile") "$iceberg_target" \
+            $([ -f "$quack_profile" ] && echo "$quack_profile") "$iceberg_target" $extra_settings \
             || { log "warning: could not write the aantje connection profile, using the plain machine settings"
                  cp --no-preserve=mode "$DEFAULTS_DIR/machine-settings.json" "$USER_DATA_DIR/Machine/settings.json"; }
-        rm -f "$quack_profile" "$iceberg_target"
+        rm -f "$quack_profile" "$iceberg_target" $extra_settings
     else
         cp --no-preserve=mode "$DEFAULTS_DIR/machine-settings.json" "$USER_DATA_DIR/Machine/settings.json"
     fi
@@ -218,7 +220,8 @@ start_startpage() {
     [ -d "$STARTPAGE_DIR" ] || return 1
     if aantje_installed; then aantje=true; else aantje=false; fi
     if pgsql_installed; then pgsql=true; else pgsql=false; fi
-    printf '{"aantje": %s, "pgsql": %s}\n' "$aantje" "$pgsql" > "$STARTPAGE_DIR/features.json" \
+    features=$(printf '"aantje": %s, "pgsql": %s' "$aantje" "$pgsql")
+    printf '{%s}\n' "$features" > "$STARTPAGE_DIR/features.json" \
         || log "warning: cannot write $STARTPAGE_DIR/features.json, the start page shows only the tools that always exist"
     python3 -m http.server "$STARTPAGE_PORT" --bind 127.0.0.1 --directory "$STARTPAGE_DIR" >/dev/null 2>&1 &
 }

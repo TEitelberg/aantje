@@ -12,11 +12,6 @@ export type GraphMode = 'objects' | 'columns';
 
 export interface PictureInput {
   readonly reach: GraphReach;
-  /**
-   * The selected object of the graph of the lake or a schema: what is not connected to it is faint. The graph of an
-   * object is about that object and ignores it.
-   */
-  readonly focus?: number | undefined;
 }
 
 /** A box of the graph: an object of the data, or a name that no object has. */
@@ -29,7 +24,7 @@ export interface PictureItem {
   readonly column: number;
   /** Centred on 0 in its column. */
   readonly row: number;
-  /** Not connected to the object of the report or the selected one; drawn faint. */
+  /** Not connected to the object of the report (Show all), or outside what stands out (`standOut`); drawn faint. */
   readonly faint: boolean;
 }
 
@@ -75,6 +70,56 @@ export function connectedComponent(
   return found;
 }
 
+// What `starts` reach in `steps` steps or fewer along `next`; the starts themselves too.
+function within(
+  next: ReadonlyMap<number, readonly number[]>,
+  starts: Iterable<number>,
+  steps: number,
+): Set<number> {
+  const found = new Set(starts);
+  let level = [...found];
+  for (let step = 0; step < steps && level.length > 0; step++) {
+    const following: number[] = [];
+    for (const at of level) {
+      for (const other of next.get(at) ?? []) {
+        if (!found.has(other)) {
+          found.add(other);
+          following.push(other);
+        }
+      }
+    }
+    level = following;
+  }
+  return found;
+}
+
+/**
+ * What stands out around the objects `starts` (or the columns of a lineage, which have the same edges): the objects
+ * that they depend on through any chain and the objects that depend on them through any chain, each at most `depth`
+ * steps away, in the direction of the data, and the starts themselves: what the tables Depends on and Used by of an
+ * object list at that depth. A chain is followed in its own direction only, so another object that reads the same table
+ * (a sibling) stays out. An edge `from` uses `to`. Each object is visited once per direction, so a cycle ends where it
+ * comes back.
+ */
+export function lineageSet(
+  edges: readonly Pick<DependencyEdge, 'from' | 'to'>[],
+  starts: Iterable<number>,
+  depth: number,
+): ReadonlySet<number> {
+  const first = [...starts];
+  const dependsOn = groupBy(
+    edges,
+    ({ from }) => from,
+    ({ to }) => to,
+  );
+  const usedBy = groupBy(
+    edges,
+    ({ to }) => to,
+    ({ from }) => from,
+  );
+  return new Set([...within(dependsOn, first, depth), ...within(usedBy, first, depth)]);
+}
+
 // The column of each box: one more than the largest column of what it uses. An edge back into a cycle is ignored.
 function columnsOf(count: number, uses: ReadonlyMap<number, readonly number[]>): number[] {
   const columns: (number | undefined)[] = Array.from({ length: count });
@@ -112,23 +157,16 @@ function rowsOf(columns: readonly number[], uses: ReadonlyMap<number, readonly n
   return rows;
 }
 
-// The object whose connected objects stand out: the object of the report, or the selected one of the lake or a schema.
-function startOf(data: DependenciesData, input: PictureInput): number | undefined {
-  if (data.target !== null) return data.target;
-  return input.focus !== undefined && data.nodes[input.focus] !== undefined ? input.focus : undefined;
-}
-
 /**
  * The graph as boxes in columns along the data flow. For an object it holds every object connected to it
  * (`connectedComponent`), and on Show all every other object of the data, faint. For the lake or a schema it holds every
- * object of the data; with a selected object (`focus`), what is not connected to it is faint. The names that no object
- * has hang on the objects that name them.
+ * object of the data. The names that no object has hang on the objects that name them. What stands out around a
+ * selected or hovered object is not the layout's business: `standOut` fades the rest.
  */
 export function picture(data: DependenciesData, input: PictureInput): Picture {
-  const start = startOf(data, input);
-  const near = start === undefined ? undefined : connectedComponent(data.edges, start);
+  const near = data.target === null ? undefined : connectedComponent(data.edges, data.target);
   const shown =
-    near && data.target !== null && input.reach === 'connected'
+    near && input.reach === 'connected'
       ? [...near].sort((a, b) => a - b)
       : data.nodes.map((_, index) => index);
   const itemOf = new Map(shown.map((node, item) => [node, item]));
@@ -171,5 +209,31 @@ export function picture(data: DependenciesData, input: PictureInput): Picture {
   return {
     items: boxes.map((box, item) => ({ ...box, column: columns[item] ?? 0, row: rows[item] ?? 0 })),
     edges,
+  };
+}
+
+/**
+ * The picture with only the objects of `standing` (indexes into the nodes) at full strength: every other object is
+ * faint besides the ones that were already. A name that no object has stands out as soon as one object that stands out
+ * names it. The places stay as they are. Without a set the picture is returned as it is.
+ */
+export function standOut(shown: Picture, standing: ReadonlySet<number> | undefined): Picture {
+  if (!standing) return shown;
+  const items = shown.items.map((item) =>
+    item.node === undefined || item.faint || standing.has(item.node) ? item : { ...item, faint: true },
+  );
+  // A name stands out unless every object that names it is faint.
+  const users = groupBy(
+    shown.edges.filter(({ kind }) => kind === 'missing'),
+    ({ from }) => from,
+    ({ to }) => to,
+  );
+  return {
+    edges: shown.edges,
+    items: items.map((item, index) =>
+      item.node === undefined
+        ? { ...item, faint: (users.get(index) ?? []).every((user) => items[user]?.faint ?? true) }
+        : item,
+    ),
   };
 }

@@ -3,6 +3,7 @@
 import { isObject, own } from '../guards';
 import { empty } from './blocks';
 import { pageKinds as kinds } from './kinds';
+import { pageLogo } from './logo';
 import { createApp } from './page';
 import type { Page, PageKind } from './page';
 import { isStaleMessage } from './protocol';
@@ -16,8 +17,6 @@ declare function acquireVsCodeApi(): {
 
 const vscode = acquireVsCodeApi();
 const app = createApp();
-// The extension writes the webview address of the logo of aantje on the body (`webviewHtml`); the header shows it.
-const logo = document.body.getAttribute('data-logo') ?? undefined;
 
 // The page of this panel: the kind the first usable message named; later messages must match it.
 let shown: { readonly kind: PageKind<unknown>; readonly page: Page<unknown> } | undefined;
@@ -56,7 +55,8 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
         post: (request) => vscode.postMessage(request),
         state: { get: () => vscode.getState(), set: (state) => vscode.setState(state) },
         refreshAsked: false,
-        ...(logo === undefined ? {} : { logo }),
+        // The extension wrote the logo into the page (`webviewHtml`); every header takes a copy of it.
+        logo: pageLogo,
       }),
     };
     staleNote.hidden = true;

@@ -19,16 +19,39 @@ import type { DependenciesData } from './model';
 import type { GraphReach } from './picture';
 import type { DependenciesActionId } from './protocol';
 
-/** What the icons of an object do: Visualize stays on the page, the other actions go to the extension. */
+/**
+ * What the icons and the names of an object do: Visualize stays on the page, the other actions go to the extension, and
+ * a name opens the dependencies of its object, as the icon of its row does.
+ */
 export interface Act {
   readonly ask: (action: DependenciesActionId, node: number) => void;
+  /** Shows the object in the graph of the objects. */
   readonly visualize: (node: number) => void;
+  /** Shows a column, an index into the columns of the lineage of the report, in the graph of the columns. */
+  readonly visualizeColumn: (column: number) => void;
 }
 
 /** The kind of an object as its sign and word (`◧ view`): the meaning does not hang on colour. */
 function kindText(current: DependenciesData, node: number): string {
   const found = current.nodes[node];
   return found ? `${KIND_SIGN[found.kind]} ${DEPENDENCIES_KIND_LABEL[found.kind]}` : '';
+}
+
+/** What a screen reader says for the name of an object that opens its report; the name itself is in it. */
+const openLabel = (name: string): string => `Open the dependencies of ${name}`;
+
+/**
+ * The name of an object. A button that opens the dependencies of the object, in a panel of its own, unless it is the
+ * object of the page itself, which is plain text: its report is the one the page shows. It is no selection, so the
+ * button has no pressed state.
+ */
+export function objectName(current: DependenciesData, node: number, act: Act): string | HTMLElement {
+  const name = nameAt(current, node);
+  if (node === current.target) return name;
+  const button = el('button', 'link', name);
+  button.setAttribute('aria-label', openLabel(name));
+  button.addEventListener('click', () => act.ask('showDependencies', node));
+  return button;
 }
 
 /**
@@ -88,13 +111,15 @@ export const LAKE_COLUMNS: readonly PagedColumn[] = [
 ];
 
 /**
- * The rows of the table of the lake or a schema, most used first, then by name (`lakeRows`): the name as text, the kind,
- * the numbers of direct users and dependencies, and the icons. The filter box finds the name and the kind.
+ * The rows of the table of the lake or a schema, most used first, then by name (`lakeRows`): the name (the button that
+ * `pagedTable` makes of it opens the dependencies of the object), the kind, the numbers of direct users and
+ * dependencies, and the icons. The filter box finds the name and the kind.
  */
 export function lakeTableRows(current: DependenciesData, act: Act): PagedRow<number>[] {
   return lakeRows(current, '').rows.map(({ node, usedBy, dependsOn }) => ({
     key: node,
     label: nameAt(current, node),
+    description: openLabel(nameAt(current, node)),
     cells: [kindText(current, node), String(usedBy), String(dependsOn), objectIcons(current, node, act)],
     search: DEPENDENCIES_KIND_LABEL[current.nodes[node]?.kind ?? 'table'],
   }));
@@ -148,20 +173,17 @@ function sideTable(
   return dataTable(
     ['Name', el('th', 'kind', 'Type'), el('th', 'number', 'Level'), iconHeading()],
     rows.map(({ node, depth }) => {
+      const name = el('td', 'name');
+      name.append(objectName(current, node, act));
       const icons = el('td', 'icons');
       icons.append(objectIcons(current, node, act));
-      return tableRow([
-        el('td', 'name', nameAt(current, node)),
-        kindText(current, node),
-        el('td', 'number', String(depth)),
-        icons,
-      ]);
+      return tableRow([name, kindText(current, node), el('td', 'number', String(depth)), icons]);
     }),
   );
 }
 
-// The heading of a column of icons: empty on the screen, Actions for a screen reader.
-function iconHeading(): HTMLTableCellElement {
+/** The heading of a column of icons: empty on the screen, Actions for a screen reader. */
+export function iconHeading(): HTMLTableCellElement {
   const heading = el('th', 'icons');
   heading.title = 'Actions';
   heading.setAttribute('aria-label', 'Actions');

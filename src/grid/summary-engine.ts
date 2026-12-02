@@ -21,7 +21,7 @@ const textOf = (value: GridValue): string => (typeof value === 'string' ? value 
 export async function summarizeLoaded(
   columns: readonly GridColumn[],
   rows: readonly (readonly GridValue[])[],
-  reason: 'writes' | 'cancelled',
+  reason: 'writes' | 'cancelled' | 'changes',
 ): Promise<ColumnSummary> {
   const engine = await loadEngine('; the statistics of the columns need it.');
   const instance = await engine.DuckDBInstance.create(':memory:', { enable_external_access: 'false' });
@@ -55,7 +55,10 @@ export async function summarizeLoaded(
       known,
     );
     return {
-      cover: { kind: 'loaded', rows: rows.length, reason },
+      cover:
+        reason === 'changes'
+          ? { kind: 'changes', rows: rows.length }
+          : { kind: 'loaded', rows: rows.length, reason },
       columns: found.columns.map((stats, index) => ({
         ...stats,
         type: columns[index]?.type ?? stats.type,

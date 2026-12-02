@@ -420,7 +420,7 @@ function stepsFor(
       {
         field: 'path',
         prompt: `Path of the ${file} file that holds the DuckLake metadata`,
-        validate: validatePath,
+        validate: validatePath(kind),
       },
       readOnlyStep(kind),
       ...storageStepsOf(existing, ui, deps, dataPath),

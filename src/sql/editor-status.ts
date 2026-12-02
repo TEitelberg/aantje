@@ -1,11 +1,25 @@
 // The status bar item and the session menu of a SQL editor, as text.
+import { duckIcon } from '../status';
 import type { SessionMode, TransactionState } from './session';
 
-/** The status bar text of an associated editor, e.g. `$(aantje-duck) Fixture · read/write`, plus the transaction state. */
+/** What a SQL document without a connection offers in the status bar and in its first CodeLens (#139). */
+export const CONNECT_TO_DUCKLAKE = 'Connect to DuckLake';
+
+/** The status bar text of a SQL editor without a connection: a click selects one. */
+export const connectStatusContent = (): { text: string; tooltip: string } => ({
+  text: `$(aantje-duck) ${CONNECT_TO_DUCKLAKE}`,
+  tooltip: 'This SQL has no DuckLake connection. Click to select the connection that runs it.',
+});
+
+/**
+ * The status bar text of an associated editor, e.g. `$(aantje-duck) Fixture · read/write`, plus the transaction state. A
+ * connection whose profile is read-only has the padlock on its duck, whatever the mode of this session.
+ */
 export function queryStatusContent(state: {
   readonly connectionName: string;
   readonly mode: SessionMode;
   readonly inTransaction: TransactionState;
+  readonly readOnly?: boolean;
 }): { text: string; tooltip: string } {
   const mode = state.mode === 'read-only' ? 'read-only' : 'read/write';
   const transaction = state.inTransaction === 'none' ? '' : ` · transaction ${state.inTransaction}`;
@@ -14,7 +28,7 @@ export function queryStatusContent(state: {
       ? ''
       : ` A transaction is ${state.inTransaction}; closing the editor rolls it back.`;
   return {
-    text: `$(aantje-duck) ${state.connectionName} · ${mode}${transaction}`,
+    text: `${duckIcon(state.readOnly)} ${state.connectionName} · ${mode}${transaction}`,
     tooltip: `The SQL session of this editor runs on ${state.connectionName} (${mode}).${note} Click for the session menu.`,
   };
 }

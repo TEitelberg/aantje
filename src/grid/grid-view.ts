@@ -35,6 +35,7 @@ import {
   toolbar,
 } from './render';
 import type { ResultTab } from './result-tab';
+import { resizableColumns } from './column-resize';
 import { columnStatistics } from './column-statistics';
 import { cutNotice } from './column-summary';
 import { el } from '../shell/dom';
@@ -157,6 +158,8 @@ function windowedRows(
   let drawn: RowWindow = { first: 0, last: 0 };
   let rowHeight = ROW_PX;
   let measured = false;
+  // The widths that the user dragged the columns to (#158), for the rows on the page and the ones drawn later.
+  const widths = resizableColumns(headers, lead, () => [...head.rows, ...body.rows]);
 
   const cellAt = (row: number, column: number): HTMLTableCellElement | undefined =>
     row < drawn.first ? undefined : body.rows[row - drawn.first]?.cells[column + lead];
@@ -174,6 +177,7 @@ function windowedRows(
         .slice(next.first, next.last)
         .map((values, offset) => dataRow(data, kinds, values, next.first + offset, before)),
     );
+    for (const row of body.rows) widths.apply(row);
     sizeSpacers();
     const cell = cellAt(...selected());
     cell?.setAttribute('tabindex', '0');
@@ -241,6 +245,8 @@ function windowedRows(
       }
     },
     headChanged() {
+      // The statistics of the columns draw their row of the header anew.
+      for (const row of head.rows) widths.apply(row);
       counted();
       redraw(drawn);
       fitHead();
@@ -397,17 +403,17 @@ export function gridView(host: HostPort, data: GridData, options: GridOptions): 
       },
     });
   });
-  // The statistics of the columns, in the header; a change grid has none.
+  // The statistics of the columns, in the header; a change grid has them over its rows (#161).
   const ask = options.summarize;
-  const statistics =
-    ask && !kinds
-      ? columnStatistics(host, {
-          columns: data.columns,
-          ask,
-          changed: () => statisticsChanged(),
-          ...(options.cut === undefined ? {} : { cut: options.cut }),
-        })
-      : undefined;
+  const statistics = ask
+    ? columnStatistics(host, {
+        columns: data.columns,
+        ask,
+        changed: () => statisticsChanged(),
+        ...(options.cut === undefined ? {} : { cut: options.cut }),
+        ...(kinds ? { marks: true } : {}),
+      })
+    : undefined;
   const windowed = windowedRows(
     data,
     headers,

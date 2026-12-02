@@ -14,38 +14,63 @@ interface ViewConfirmationDeps {
   readonly trust: Pick<ViewTrustStore, 'isTrusted' | 'trust'>;
   /** Resolves to whether the user accepted; closing the dialog declines. */
   ask(request: TrustRequest): Promise<boolean>;
+  /** The clock, in ms; for the time that a decline is remembered. */
+  readonly now?: () => number;
 }
 
 /**
- * Asks once per connection (again after its target changed) before a view is resolved, throws `ABORTED` on decline;
- * concurrent views share one question.
+ * How long a decline is remembered for a connection when somebody other than the user asks (the MCP client): a client that
+ * retries must not block the window with a dialog at every call (#428). After it the question is asked again. The user's
+ * own actions ask every time: a Refresh and a new try are a new wish.
  */
-export function viewConfirmation(deps: ViewConfirmationDeps): (profile: ConnectionProfile) => Promise<void> {
-  const pending = new Map<string, Promise<void>>();
+export const DECLINE_MEMORY_MS = 5 * 60 * 1000;
 
-  const decide = async (profile: ConnectionProfile): Promise<void> => {
+/**
+ * Asks once per connection (again after its target changed) before a view is resolved, throws `ABORTED` on decline;
+ * concurrent views share one question. `asker` names who asks when it is not the user's own action, for the dialog; such a
+ * decline is remembered for `DECLINE_MEMORY_MS`.
+ */
+export function viewConfirmation(
+  deps: ViewConfirmationDeps,
+): (profile: ConnectionProfile, asker?: string) => Promise<void> {
+  const pending = new Map<string, Promise<void>>();
+  const declined = new Map<string, number>();
+  const now = deps.now ?? Date.now;
+
+  const refusal = (profile: ConnectionProfile): AantjeError =>
+    new AantjeError(
+      'ABORTED',
+      `You did not trust the connection "${profile.name}", so its views are not resolved.`,
+    );
+
+  const decide = async (
+    profile: ConnectionProfile,
+    key: string,
+    asker: string | undefined,
+  ): Promise<void> => {
     const accepted = await deps.ask({
-      message: `A view runs the SQL that is stored in the catalog of "${profile.name}", with your rights on this machine: it can read files and use the network. aantje refuses a view that calls the maintenance functions of DuckLake when it shows the rows, resolves the columns or creates a notebook, but this is no sandbox, and a view that SQL of yours touches in the SQL editor is not checked. Resolve views only for catalogs that you trust.`,
+      message: `${asker === undefined ? '' : `${asker} asks. `}A view or macro runs the SQL that is stored in the catalog of "${profile.name}", with your rights on this machine: it can read files and use the network. aantje refuses a view that calls the maintenance functions of DuckLake when it shows the rows, resolves the columns or creates a notebook, but this is no sandbox, and a view that SQL of yours touches in the SQL editor is not checked. Resolve views only for catalogs that you trust.`,
       detail: `Catalog: ${targetOf(profile)}\nYou are asked again when the connection points to another place.`,
       accept: 'Trust and Resolve Views',
     });
     if (!accepted) {
-      throw new AantjeError(
-        'ABORTED',
-        `You did not trust the connection "${profile.name}", so its views are not resolved.`,
-      );
+      if (asker !== undefined) declined.set(key, now());
+      throw refusal(profile);
     }
+    declined.delete(key);
     await deps.trust.trust(profile);
   };
 
-  return (profile) => {
+  return (profile, asker) => {
     if (deps.trust.isTrusted(profile)) {
       return Promise.resolve();
     }
     const key = trustKey(profile);
+    const since = asker === undefined ? undefined : declined.get(key);
+    if (since !== undefined && now() - since < DECLINE_MEMORY_MS) return Promise.reject(refusal(profile));
     let question = pending.get(key);
     if (!question) {
-      question = decide(profile).finally(() => pending.delete(key));
+      question = decide(profile, key, asker).finally(() => pending.delete(key));
       pending.set(key, question);
     }
     return question;

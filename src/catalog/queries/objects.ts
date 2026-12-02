@@ -108,13 +108,13 @@ ORDER BY c.table_id, c.column_order`,
 export function entries(snapshot: number): Query {
   return {
     sql: `${WITH_SNAPSHOT}
-SELECT 'table' AS kind, t.table_id AS entry_id, t.table_name AS entry_name, s.schema_id, s.schema_name
+SELECT 'table' AS kind, t.table_id AS entry_id, t.table_name AS entry_name, s.schema_id, s.schema_name, CAST(t.table_uuid AS VARCHAR) AS entry_uuid
 FROM snap
 CROSS JOIN ducklake_table t
 JOIN ducklake_schema s ON s.schema_id = t.schema_id AND ${visible('s')}
 WHERE ${visible('t')}
 UNION ALL
-SELECT 'view', v.view_id, v.view_name, s.schema_id, s.schema_name
+SELECT 'view', v.view_id, v.view_name, s.schema_id, s.schema_name, CAST(NULL AS VARCHAR)
 FROM snap
 CROSS JOIN ducklake_view v
 JOIN ducklake_schema s ON s.schema_id = v.schema_id AND ${visible('s')}

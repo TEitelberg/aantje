@@ -86,6 +86,8 @@ export interface CatalogEntry {
   readonly name: string;
   readonly schemaId: number;
   readonly schemaName: string;
+  /** The `table_uuid` of DuckLake, which outlives a rename of the table; none for a view. */
+  readonly uuid?: string;
 }
 
 /** A column or nested field of a table, for the catalog-wide search. */

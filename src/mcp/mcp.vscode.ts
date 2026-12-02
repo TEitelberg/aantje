@@ -33,6 +33,8 @@ import { createExecuteTools } from './execute.vscode';
 import type { ExecuteCore, ExecuteShared } from './execute.vscode';
 import { startMcpServer } from './server';
 import type { RunningMcpServer } from './server';
+import { optionalConnections } from '../optional/connections';
+import { optionalMcp } from '../optional/mcp';
 import { SERVER_INSTRUCTIONS } from './prompts';
 import { registerCatalogTools } from './tools';
 import type { McpCatalogEnv } from './tools';
@@ -99,11 +101,22 @@ async function placeBridge(source: string, target: string): Promise<void> {
   await copyFile(source, target);
 }
 
+/** The notes of the optional modules, asked for each session: a module that fails there loses them, not the session. */
+function moduleNotes(logger: Logger, env: McpCatalogEnv): string {
+  try {
+    return optionalMcp.instructions(env);
+  } catch (error) {
+    logger.error('MCP: the notes of an optional module could not be read.', error);
+    return '';
+  }
+}
+
 /** What the catalog tools read: the reader of a connected connection and the snapshot that the explorer shows. */
 function catalogEnv(core: McpCore, { logger, parser, secrets }: McpShared): McpCatalogEnv {
   const { catalogTree: tree } = core;
   return {
     profiles: () => core.store.list(),
+    modules: () => optionalConnections.list().map((connection) => ({ kind: 'module', ...connection })),
     catalog: (id) => {
       const reader = tree.reader(id);
       const state = tree.state(id);
@@ -177,7 +190,8 @@ export function registerMcpServer(
     running = await startMcpServer({
       name: 'aantje',
       version,
-      instructions: SERVER_INSTRUCTIONS,
+      instructions: () =>
+        [SERVER_INSTRUCTIONS, moduleNotes(logger, catalog)].filter((text) => text !== '').join('\n\n'),
       log: logger,
       register: (server) => registerCatalogTools(server, catalog),
     });

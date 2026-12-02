@@ -30,7 +30,7 @@ import { textTokens, withoutBom } from './script';
 import { tokenWindow } from './token-window';
 import { unknownNames } from './unknown-names';
 import { loadVocabulary } from './vocabulary';
-import type { Vocabulary } from './vocabulary';
+import type { MoreFunctions, Vocabulary } from './vocabulary';
 
 export type { Problem } from './problems';
 
@@ -39,6 +39,11 @@ interface LanguageServiceOptions {
   readonly extensionDirectory?: string;
   /** Where DuckDB failures go; each kind is logged once. */
   readonly logger?: Logger;
+  /**
+   * The functions of an extension, read once with the vocabulary in a DuckDB that has it (#151); the service's
+   * own DuckDB still loads none. A failure leaves them out.
+   */
+  readonly moreFunctions?: () => Promise<MoreFunctions | undefined>;
 }
 
 // Parsing 200 000 characters takes about 200 ms.
@@ -188,8 +193,12 @@ class DuckdbLanguageService implements LanguageService {
   private async create(): Promise<Ready> {
     const duckdb = await openParserDuckdb(this.options.extensionDirectory);
     try {
+      const more = await this.options.moreFunctions?.().catch((cause: unknown) => {
+        this.failed?.('Reading the functions of an extension', cause);
+        return undefined;
+      });
       const [vocabulary, system] = await Promise.all([
-        loadVocabulary(duckdb.connection),
+        loadVocabulary(duckdb.connection, more),
         systemViews(duckdb.connection),
       ]);
       return { ...duckdb, vocabulary, system };

@@ -34,8 +34,18 @@ export interface ColumnPicture {
   readonly links: readonly ColumnLink[];
 }
 
-// The rows between two boxes.
-const GAP = 1;
+/** The height of a row of a box, in pixels at the true size of the graph (`y` counts these rows). */
+export const ROW_HEIGHT = 22;
+/** A row is drawn this much lower than its place, so that the rows of a box do not touch. */
+export const ROW_INSET = 2;
+/**
+ * The pixels between the last row of a box and the head of the next one in the same column of the graph, as drawn. At
+ * least 25 are asked for, also with the thick frame of a selection, which reaches 1.5 pixels out.
+ */
+export const BOX_GAP = 28;
+
+// The rows between two boxes, from the pixels above: the distance of two rows less the room that a row takes.
+const GAP = (BOX_GAP + ROW_HEIGHT - ROW_INSET) / ROW_HEIGHT - 1;
 
 /** The boxes of the objects of the picture with the columns that the lineage of the report holds. */
 export function columnPicture(data: DependenciesData, input: PictureInput): ColumnPicture {
@@ -72,4 +82,26 @@ export function columnPicture(data: DependenciesData, input: PictureInput): Colu
     return user === undefined || source === undefined ? [] : [{ from: source, to: user, use }];
   });
   return { items, links };
+}
+
+/**
+ * The picture with only the columns of `standing` (indexes into the columns of the lineage) at full strength: every
+ * other column is faint besides the ones that were already, and the head of an object stands out as long as one of its
+ * columns does. The places stay as they are. Without a set the picture is returned as it is.
+ */
+export function standOutColumns(
+  shown: ColumnPicture,
+  standing: ReadonlySet<number> | undefined,
+): ColumnPicture {
+  if (!standing) return shown;
+  const nodes = new Set(
+    shown.items.flatMap(({ node, column }) => (column !== undefined && standing.has(column) ? [node] : [])),
+  );
+  return {
+    links: shown.links,
+    items: shown.items.map((item) => {
+      const out = item.column === undefined ? nodes.has(item.node) : standing.has(item.column);
+      return out || item.faint ? item : { ...item, faint: true };
+    }),
+  };
 }

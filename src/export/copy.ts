@@ -71,7 +71,11 @@ export function describeQuery(query: string): string {
  * another failure, such as a data file of the lake that cannot be read.
  */
 export function fileWriteFailure(message: string, path: string): string | undefined {
-  const match = /Cannot open file "([^"]+)": ([^\r\n]*)/.exec(message);
+  // The words of the engine, or the session's translation of them, which says "the file <path> does not exist on this
+  // machine (<answer of the system>)" under "Cannot read a data file": the wrong step for a write (#432).
+  const match =
+    /Cannot open file "([^"]+)": ([^\r\n]*)/.exec(message) ??
+    /the file (.+?) does not exist on this machine \(([^)]*)\)/.exec(message);
   const named = match?.[1];
   if (!match || !named || dirname(named) !== dirname(path) || !basename(named).endsWith(basename(path))) {
     return undefined;

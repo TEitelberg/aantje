@@ -7,7 +7,7 @@
 ARG PYTHON_VERSION=3.13
 FROM python:${PYTHON_VERSION}-slim
 
-ARG DUCKDB_VERSION=2.0.0
+ARG DUCKDB_VERSION=2.0.1
 
 LABEL org.opencontainers.image.title="oog-quack" \
       org.opencontainers.image.description="DuckDB ${DUCKDB_VERSION} server (Quack) that holds a DuckLake catalog"

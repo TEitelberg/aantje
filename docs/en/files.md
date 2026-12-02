@@ -38,7 +38,7 @@ Lake                               duckdb · DuckLake 1.1 · @56
 ```
 
 - **Files** follows **Snapshots**, and **Query History** comes after it. A Quack connection has no Files folder: the Quack server reads the files there, not aantje.
-- One node per root, labelled with its path. Below it folders first, then files, each sorted by name like the rest of the tree. A file shows its size and the time of its last change (local time); the tooltip has the full path, the size in bytes and the time in UTC.
+- One node per root, labelled with its path. Below it folders first, then files, each sorted by name like the rest of the tree. A file shows only its name; its tooltip has the full path, the size in bytes and the time of its last change in UTC.
 - Lazy: a folder lists its own level when you expand it, never the levels below. Only the import commands go further, down one path of subfolders ([Files in subfolders](#files-in-subfolders)).
 - A folder shows at most 1000 entries. A message node after them says how many more there are. aantje counts up to 10,000 entries of a level; beyond, the message says "more than".
 - **Refresh** on Files, a root or a folder lists that part again, without opening the catalog again. The folder does not follow the snapshot that the tree shows: it lists the storage as it is now.

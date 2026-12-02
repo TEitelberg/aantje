@@ -13,6 +13,11 @@ export const CONVERSION_WAIT_MS = 3 * 60_000;
 
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
+/** A table that a sync wrote, with the metadata file that the write left (`icebergStateOf`), when the catalog said it. */
+export interface WrittenTable extends IcebergName {
+  readonly metadataLocation?: string;
+}
+
 /** What became of the conversion of one table. */
 export interface Conversion {
   readonly table: IcebergName;
@@ -51,14 +56,15 @@ export function readConversionLog(text: string): {
 }
 
 /**
- * Waits until Fabric has converted the version of each table that the sync wrote: the newest metadata file of the table
- * (from the Iceberg catalog of OneLake) is the one its conversion log names. Reads only from the fixed hosts of OneLake,
- * with the token of the sync. Tables that are not converted when the time is up stay `pending`.
+ * Waits until Fabric has converted the version of each table that the sync wrote: the metadata file that the write left
+ * (read by the sync from the catalog, #477) is the one its conversion log names; a table without one counts with any
+ * log. Reads only the conversion logs on the fixed host of OneLake, with the token of the sync. Tables that are not
+ * converted when the time is up stay `pending`.
  */
 export async function waitForConversion(
   target: IcebergTarget,
   token: string,
-  tables: readonly IcebergName[],
+  tables: readonly WrittenTable[],
   options: ConversionOptions = {},
 ): Promise<Conversion[]> {
   const fabric = target.fabric;
@@ -68,13 +74,6 @@ export async function waitForConversion(
   const started = now();
   const get = reader(options.fetch ?? fetch, token);
   const segment = encodeURIComponent;
-  const expected = new Map<IcebergName, string | undefined>();
-  for (const table of tables) {
-    const text = await get(
-      `${target.endpoint}/v1/${fabric.workspace}/${fabric.lakehouse}/namespaces/${segment(table.namespace)}/tables/${segment(table.name)}`,
-    );
-    expected.set(table, text === undefined ? undefined : metadataFile(text));
-  }
   const logOf = (table: IcebergName): string =>
     `https://${ONELAKE_HOST}/${fabric.workspace}/${fabric.lakehouse}/Tables/${
       fabric.schemas ? `${segment(table.namespace)}/${segment(table.name)}` : segment(table.name)
@@ -84,7 +83,8 @@ export async function waitForConversion(
   for (;;) {
     for (const table of tables.filter((candidate) => !done.has(candidate))) {
       const text = await get(logOf(table), { 'x-ms-version': DFS_VERSION });
-      const conversion = text === undefined ? undefined : conversionOf(table, text, expected.get(table));
+      const conversion =
+        text === undefined ? undefined : conversionOf(table, text, metadataFile(table.metadataLocation));
       if (conversion) done.set(table, conversion);
     }
     options.report?.(`${done.size} of ${tables.length} tables converted`);
@@ -121,17 +121,7 @@ function conversionOf(table: IcebergName, text: string, wanted: string | undefin
   return { table, state: 'failed', ...(log.detail === undefined ? {} : { detail: log.detail }) };
 }
 
-/** The file name of the newest metadata of a table, from the answer of the catalog. */
-function metadataFile(text: string): string | undefined {
-  const location = metadataLocation(text);
+/** The file name of a metadata location, which the conversion log names. */
+function metadataFile(location: string | undefined): string | undefined {
   return location?.slice(location.lastIndexOf('/') + 1);
-}
-
-function metadataLocation(text: string): string | undefined {
-  try {
-    const body = JSON.parse(text) as { 'metadata-location'?: unknown };
-    return typeof body['metadata-location'] === 'string' ? body['metadata-location'] : undefined;
-  } catch {
-    return undefined;
-  }
 }

@@ -3,6 +3,13 @@ import type { ErrorCode } from '../errors';
 
 const QUACK_SECRET = 'aantje_quack';
 
+/**
+ * Whether a function belongs to the quack extension, by its name. They run SQL on a server with the token of the
+ * session (`quack_query`, `quack_query_by_name`), write key files, open or stop a server, so no check of a statement or
+ * of a view takes one, and a function that a later version adds is refused as well.
+ */
+export const isQuackFunction = (name: string): boolean => name.startsWith('quack_');
+
 /** The address of a Quack server for DuckDB; the explorer attaches it as is, the data engine behind `ducklake:`. */
 export function quackUri(profile: { readonly host: string; readonly port: number }): string {
   return `quack:${profile.host}:${profile.port}`;

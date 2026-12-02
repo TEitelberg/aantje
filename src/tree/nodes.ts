@@ -14,7 +14,6 @@ import {
   connectionDescription,
   connectionTooltip,
   favoriteLabel,
-  fileDescription,
   fileRootTooltip,
   fileTooltip,
   FAVORITES_TOOLTIP,
@@ -28,7 +27,7 @@ import {
   queryTooltip,
   schemaTooltip,
   snapshotDescription,
-  snapshotsFolderTooltip,
+  snapshotsFolderText,
   snapshotTooltip,
   sortOrderTooltip,
   tableTooltip,
@@ -40,8 +39,17 @@ import type { ChangedTable, ConnectionNotice, ConnectionState, FilePlace, Folder
 
 // Labels and descriptions from the catalog go through `shown`: no control or format character can reorder the tree.
 
-/** The most snapshots the Snapshots folder lists. */
+/** How many of the newest snapshots the Snapshots folder lists without the setting `aantje.explorer.snapshotLimit`. */
 export const SNAPSHOT_LIMIT = 50;
+/** The most the setting allows; keep in step with package.json. Show All Snapshots lists more. */
+const MAX_SNAPSHOT_LIMIT = 10_000;
+
+/** The setting `aantje.explorer.snapshotLimit` as a whole number within its bounds; anything else is the default. */
+export function snapshotLimitOf(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1
+    ? Math.min(value, MAX_SNAPSHOT_LIMIT)
+    : SNAPSHOT_LIMIT;
+}
 
 // Every status sets the colour: the node updates in place and must lose the green again.
 const STATUS = {
@@ -55,6 +63,14 @@ const STATUS = {
 // A notice (a delete of the lake that did not finish) makes the icon a red error in every status; connecting keeps its
 // spinner.
 const NOTICED = { icon: 'error', iconColor: 'charts.red' } as const;
+
+// A read-only connection shows its icon with a padlock in the bottom right corner, in the same colour. The glyphs are
+// contributed in package.json and drawn by media/source/aantje-icons.py. A spinner has none: it stays as it is.
+const READ_ONLY_ICON: Readonly<Record<string, string>> = {
+  plug: 'aantje-plug-locked',
+  'aantje-duck': 'aantje-duck-locked',
+  error: 'aantje-error-locked',
+};
 
 // An Azure DuckLake has its own context values, so that only its menu offers Allow My IP and Delete Azure DuckLake.
 const AZURE_STATUS = {
@@ -75,6 +91,65 @@ const AWS_STATUS = {
 // Create Notebook cannot sign in to an Azure DuckLake: its tables and views have context values of their own, so that
 // the menus offer everything else there and leave Create Notebook out.
 const TABLE = { contextValue: 'table' } as const;
+/**
+ * The end of the context value of a table that an optional module has something linked to (OptionalTree.tableLine): the
+ * menus of the core match `table(\\.azure)?(\\.linked)?`, a menu of the module only the linked tables.
+ */
+export const LINKED = '.linked';
+/** The context value of a table with or without the mark of a link. */
+export function linkedContext(contextValue: string, linked: boolean): string {
+  const base = contextValue.endsWith(LINKED) ? contextValue.slice(0, -LINKED.length) : contextValue;
+  return linked ? `${base}${LINKED}` : base;
+}
+
+/** The colour of the icon of a row that stands out: what belongs to it elsewhere may no longer fit it. */
+export const WARNING_COLOR = 'charts.orange';
+
+/** The table glyph as a file (`media/module/table-orange-*.svg`), for a table whose icon is coloured. */
+const WARNING_TABLE_LOGO = 'module/table';
+
+/**
+ * What others know of a table, on its node: the lines of its copies to Iceberg below its tooltip and their hint
+ * (`Iceberg: n behind`) as its description, and the line of an optional module, which marks the context value as
+ * linked; a module that says the table `warns` colours its icon. True when anything changed.
+ */
+export function decorateTableNode(
+  node: TreeNode,
+  known: {
+    readonly lines: readonly string[];
+    readonly hint: string | undefined;
+    readonly module: string | undefined;
+    readonly warns?: boolean | undefined;
+  },
+): boolean {
+  if (node.ref.kind !== 'table') return false;
+  const { module } = known;
+  const tooltip = [
+    tableTooltip(node.ref.schema, node.ref.table),
+    ...known.lines,
+    ...(module ? [module] : []),
+  ];
+  const text = tooltip.join('\n\n');
+  const contextValue = linkedContext(node.contextValue, module !== undefined);
+  const iconColor = known.warns === true ? WARNING_COLOR : undefined;
+  // A theme colour is lost when the row is selected; a file keeps its colour, so a warning table shows a file.
+  const logo = iconColor === undefined ? undefined : WARNING_TABLE_LOGO;
+  if (
+    text === node.tooltip &&
+    known.hint === node.description &&
+    contextValue === node.contextValue &&
+    iconColor === node.iconColor &&
+    logo === node.logo
+  )
+    return false;
+  node.tooltip = text;
+  node.description = known.hint;
+  node.contextValue = contextValue;
+  node.iconColor = iconColor;
+  if (logo === undefined) delete node.logo;
+  else node.logo = logo;
+  return true;
+}
 const AZURE_TABLE = { contextValue: 'table.azure' } as const;
 const VIEW = { contextValue: 'view' } as const;
 const AZURE_VIEW = { contextValue: 'view.azure' } as const;
@@ -164,7 +239,7 @@ export function connectionPresentation(
   notice?: ConnectionNotice,
 ): Pick<TreeNode, 'label' | 'description' | 'tooltip' | 'icon' | 'contextValue' | 'hasChildren'> {
   const description = connectionDescription(profile.kind, state);
-  return {
+  const presentation = {
     label: profile.name,
     description: notice === undefined ? description : `${notice.label} · ${description}`,
     tooltip: connectionTooltip(profile, state, notice),
@@ -174,6 +249,10 @@ export function connectionPresentation(
     ...(isAwsLake(profile) ? AWS_STATUS[state.status] : {}),
     hasChildren: expandable,
   };
+  // The icon of the status and of a notice has a glyph with a padlock; the node updates in place, so a profile that is
+  // no longer read-only gets the icon of its status again.
+  const locked = profile.readOnly === true ? READ_ONLY_ICON[presentation.icon] : undefined;
+  return locked === undefined ? presentation : { ...presentation, icon: locked };
 }
 
 export function schemaNode(parent: TreeNode, schema: SchemaInfo): TreeNode {
@@ -243,10 +322,7 @@ function folderPresentation(folder: FolderRef): Pick<TreeNode, 'description' | '
     case 'sortOrder':
       return { tooltip: sortOrderTooltip(folder.sortOrder), hasChildren: true };
     case 'snapshots':
-      return {
-        tooltip: snapshotsFolderTooltip(folder.total !== undefined && folder.total > SNAPSHOT_LIMIT),
-        hasChildren: folder.total !== 0,
-      };
+      return { ...snapshotsFolderText(folder.limit, folder.total), hasChildren: folder.total !== 0 };
     case 'queryHistory':
       return { tooltip: QUERY_HISTORY_TOOLTIP, hasChildren: true };
     case 'favorites':
@@ -488,11 +564,75 @@ export function fileEntryNode(parent: TreeNode, place: FilePlace, entry: FileEnt
   return {
     id: `${parent.id}/f${name}`,
     ref: { kind: 'file', connectionId, root: place.root, entry },
+    // Size and last change are in the tooltip only: after the name they crowd the level.
     label: shown(entry.name),
-    description: fileDescription(entry),
     tooltip: fileTooltip(entry),
     ...fileNodeKind(entry.name),
     hasChildren: false,
+  };
+}
+
+/** What a module says of a node of its own (#173). */
+export interface ModuleNodeSpec {
+  /** The name of the module; the context value starts with it and a dot, so that no menu of the core matches the node. */
+  readonly module: string;
+  /** Unique among the children of the parent; the id of the node is made of it and stays the same across refreshes. */
+  readonly segment: string;
+  /** The module's own data, read by the module when it is asked for the children. */
+  readonly data?: unknown;
+  readonly label: string;
+  readonly description?: string;
+  readonly tooltip?: string;
+  readonly icon: string;
+  readonly iconColor?: string;
+  /** A logo of `media/` in place of the codicon, a file `module/<name>` of the module (TreeNode.logo). */
+  readonly logo?: string;
+  readonly contextValue: string;
+  readonly command?: TreeNode['command'];
+  readonly hasChildren: boolean;
+}
+
+/** A node of an optional module below `parent`. */
+export function moduleNode(parent: TreeNode, spec: ModuleNodeSpec): TreeNode {
+  if (!spec.contextValue.startsWith(`${spec.module}.`)) {
+    throw new Error(
+      `The context value ${spec.contextValue} of a node of ${spec.module} must start with "${spec.module}.".`,
+    );
+  }
+  return {
+    id: `${parent.id}/m:${spec.module}:${encodeURIComponent(spec.segment)}`,
+    ref: { kind: 'module', connectionId: parent.ref.connectionId, module: spec.module, data: spec.data },
+    label: spec.label,
+    ...(spec.description !== undefined && { description: spec.description }),
+    ...(spec.tooltip !== undefined && { tooltip: spec.tooltip }),
+    icon: spec.icon,
+    ...(spec.iconColor !== undefined && { iconColor: spec.iconColor }),
+    ...(spec.logo !== undefined && { logo: spec.logo }),
+    contextValue: spec.contextValue,
+    ...(spec.command !== undefined && { command: spec.command }),
+    hasChildren: spec.hasChildren,
+  };
+}
+
+/** The root of a connection of an optional module of its own (#185), after the DuckLake connections. */
+export function moduleRoot(connectionId: string, spec: ModuleNodeSpec): TreeNode {
+  if (!spec.contextValue.startsWith(`${spec.module}.`)) {
+    throw new Error(
+      `The context value ${spec.contextValue} of a node of ${spec.module} must start with "${spec.module}.".`,
+    );
+  }
+  return {
+    id: `m:${spec.module}:${encodeURIComponent(connectionId)}`,
+    ref: { kind: 'module', connectionId, module: spec.module, data: spec.data },
+    label: spec.label,
+    ...(spec.description !== undefined && { description: spec.description }),
+    ...(spec.tooltip !== undefined && { tooltip: spec.tooltip }),
+    icon: spec.icon,
+    ...(spec.iconColor !== undefined && { iconColor: spec.iconColor }),
+    ...(spec.logo !== undefined && { logo: spec.logo }),
+    contextValue: spec.contextValue,
+    ...(spec.command !== undefined && { command: spec.command }),
+    hasChildren: spec.hasChildren,
   };
 }
 

@@ -4,6 +4,8 @@ import { registerActivityCommand } from './activity/commands.vscode';
 import { nodeOf, rootOf } from './actions';
 import { createActiveConnection } from './active-connection.vscode';
 import { createIcebergStores, registerIcebergCommands } from './iceberg/commands.vscode';
+import { optionalConnections } from './optional/connections';
+import { optionalHost } from './optional/host.vscode';
 import { registerAdvisorCommand } from './advisor/commands.vscode';
 import { registerAzureCommands } from './azure/commands.vscode';
 import { registerAwsCommands } from './aws/commands.vscode';
@@ -24,6 +26,7 @@ import { askPassword, createSecretsPort, createSettingsPort } from './connection
 import { signsInWithAwsIam } from './connections/profile';
 import type { ConnectionProfile } from './connections/profile';
 import { useRdsCaBundle } from './connections/rds-ca';
+import { IdMemory } from './connections/remembered-ids';
 import { ConnectionStore } from './connections/store';
 import {
   createDataAccessFactory,
@@ -48,11 +51,12 @@ import { createGridDeps, GridPanels, registerGridCommands } from './grid/grid.vs
 import { ResultsPanels } from './grid/results.vscode';
 import { registerGrowthCommand } from './growth/commands.vscode';
 import { registerHealthCommands } from './health-report/commands.vscode';
+import { showInfo } from './info.vscode';
 import { registerInsights } from './insights.vscode';
 import { SecretRegistry } from './log';
 import type { Logger } from './log';
 import { createOutputChannelLogger } from './log.vscode';
-import { watchProfiles } from './profile-watch.vscode';
+import { watchProfiles, watchSkippedEntries } from './profile-watch.vscode';
 import { registerRestoreCommands } from './restore/commands.vscode';
 import { registerSchemaCompare } from './schema-compare/commands.vscode';
 import { registerSchemaHistoryCommand } from './schema-history/commands.vscode';
@@ -88,6 +92,7 @@ import { registerTimeTravelCommands } from './time-travel.vscode';
 import { performanceTips } from './tips/connection';
 import { registerMcpServer } from './mcp/mcp.vscode';
 import { createTreeFilters } from './tree/filter.vscode';
+import { readSnapshotLimit } from './tree/snapshots.vscode';
 import { registerTemplates } from './templates/commands.vscode';
 import { CatalogTree } from './tree/model';
 import { CatalogTreeProvider } from './tree/provider.vscode';
@@ -105,7 +110,6 @@ export interface ExtensionApi {
 }
 
 const SYNTAX_CHECK_DEBOUNCE_MS = 400;
-
 interface Running {
   readonly logger: Logger;
   readonly tree: CatalogTree;
@@ -136,6 +140,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi | undef
   context.subscriptions.push(...registerTemplates({ ...shared, ...sql, context }));
   registerExplorerCommands(context, core, explorer, env, shared);
   context.subscriptions.push(
+    ...optionalHost.register({ ...core, ...shared, ...explorer, ...env, uri: context.extensionUri }),
     ...registerMcpServer(context, core, { ...shared, ...env, ...explorer, secrets }),
   );
 
@@ -205,6 +210,7 @@ function createSqlEditors(context: vscode.ExtensionContext, core: Core, { logger
         }
       },
       setContext,
+      resultAction: (id, key, state) => optionalHost.resultAction(id, key, state),
       quiet: (key, work, signal) => {
         if (!editors) throw new Error('The SQL editors are not there yet.');
         return editors.quiet(key, work, { signal });
@@ -214,12 +220,13 @@ function createSqlEditors(context: vscode.ExtensionContext, core: Core, { logger
   );
   context.subscriptions.push({ dispose: () => panels.dispose() });
   const results = { current: panels as ResultsView };
-  const service = openLanguageService();
+  const service = openLanguageService({ moreFunctions: core.optional.functions });
   editors = createQueryEditors(core, results, service, {
     status: (id) => tree.state(id).status,
     disconnect: (id) => tree.disconnect(id),
     connect: (id) => void tree.connect(id),
     refresh: core.refreshRoot,
+    reread: (id) => tree.reread(id),
   });
   return { editors, results, panels, service, contextKeys, setContext };
 }
@@ -234,7 +241,14 @@ function createExplorer(context: vscode.ExtensionContext, core: Core, editors: Q
   });
   const connection = createActiveConnection({ store, tree, view });
   const profiles = watchProfiles({ store, tree, view, editors, logger, onChanged: connection.updateStatus });
-  context.subscriptions.push(provider, view, connection.disposable, profiles.disposable);
+  // An entry of aantje.icebergTargets with a wrong field is skipped: the log and the view say which (#390).
+  const skipped = watchSkippedEntries(
+    'aantje.icebergTargets',
+    () => core.iceberg.targets.problems(),
+    logger,
+    view,
+  );
+  context.subscriptions.push(provider, view, connection.disposable, profiles.disposable, skipped);
   return { view, connection, profiles, editors };
 }
 
@@ -314,6 +328,7 @@ function registerSqlEditing(
   const catalogs = catalogCache({
     reader: (id) => tree.reader(id),
     snapshot: (id) => tree.state(id).latestSnapshot,
+    foreign: core.optional.catalogs,
     views: trustedViewColumns({
       store,
       trust: core.trust,
@@ -465,9 +480,11 @@ function registerExplorerCommands(
     ...registerRestoreCommands({ tree, openSql: env.dataActions.openSql, register, parser: env.parser }),
     ...registerScriptCommands({ tree, openSql: env.dataActions.openSql, register }),
     ...registerFilesCommands({ tree, openSql: env.dataActions.openSql, register }),
-    // The details page of aantje in the Extensions view: README, features, changelog and version.
-    register('aantje.showInfo', async () => {
-      await vscode.commands.executeCommand('extension.open', context.extension.id);
+    // The versions of aantje and of its DuckDB engine; Details opens the page of aantje in the Extensions view.
+    register('aantje.showInfo', () => showInfo(context.extension)),
+    // The settings of aantje in the Settings editor, in their groups (#148).
+    register('aantje.openSettings', async () => {
+      await vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${context.extension.id}`);
     }),
   );
 }
@@ -505,8 +522,12 @@ function registerReportCommands(
 }
 
 function createCore(context: vscode.ExtensionContext, secrets: SecretRegistry, logger: Logger) {
-  const store = new ConnectionStore(createSettingsPort(), createSecretsPort(context.secrets), (password) =>
-    secrets.add(password),
+  const store = new ConnectionStore(
+    createSettingsPort(),
+    createSecretsPort(context.secrets),
+    new IdMemory(context.globalState),
+    (password) => secrets.add(password),
+    () => optionalConnections.reservedIds(),
   );
   const wasmPath = join(context.extensionPath, 'dist', 'sql-wasm.wasm');
   useRdsCaBundle(join(context.extensionPath, 'dist', 'rds-ca-bundle.pem'));
@@ -554,6 +575,11 @@ function createCore(context: vscode.ExtensionContext, secrets: SecretRegistry, l
       values,
     );
   const iceberg = createIcebergStores(context, secrets, (id) => catalogTree.reader(id), logger, azureAuth);
+  const optional = optionalHost.create(
+    createSecretsPort(context.secrets),
+    (value) => secrets.add(value),
+    logger,
+  );
   const history = createQueryHistory(context.globalState, logger, secrets);
   const filters = createTreeFilters(context.workspaceState, logger);
   const pendingLakes = new PendingLakes(context.globalState, createSecretsPort(context.secrets), (value) =>
@@ -572,6 +598,7 @@ function createCore(context: vscode.ExtensionContext, secrets: SecretRegistry, l
     }),
     queryHistory: history,
     filters,
+    snapshotLimit: readSnapshotLimit,
     iceberg: iceberg.statuses,
     // The Files folder lists with the storage of the connection, signed in as the engine is (#20).
     files: createFilesSource({
@@ -627,6 +654,7 @@ function createCore(context: vscode.ExtensionContext, secrets: SecretRegistry, l
     // What aantje keeps of a connection besides its profile: a removed connection takes it along.
     records: { clear: (id: string) => history.clear(id).then(() => filters.forget(id)) },
     iceberg,
+    optional,
   };
 }
 

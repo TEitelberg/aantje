@@ -44,6 +44,7 @@ export function createActiveConnection(env: ActiveConnectionEnv): {
       profile && state && (view.visible || state.status !== 'disconnected')
         ? statusBarContent({
             connectionName: profile.name,
+            readOnly: profile.readOnly,
             status: state.status,
             specVersion: state.specVersion,
             snapshot: state.snapshot,

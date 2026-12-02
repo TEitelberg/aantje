@@ -4,7 +4,7 @@
 #   docker build -f images/workbench/Dockerfile -t oog/workbench:0.1.0 .
 #
 # Extension aantje (DuckLake explorer): installed from a VSIX in images/workbench/aantje/ when one for the platform of
-# the image is there (aantje-linux-x64*.vsix or aantje-linux-arm64*.vsix), otherwise from Open VSX as teitelberg.aantje.
+# the image is there (aantje-dev-linux-x64*.vsix or aantje-dev-linux-arm64*.vsix), otherwise from Open VSX as teitelberg.aantje-dev.
 # The DuckDB binding of the extension is native, hence one VSIX per platform.
 #
 # Python constraints: images/workbench/constraints.txt freezes every package of the venv (direct and
@@ -18,7 +18,7 @@
 # Run this with sh (LF line endings; PowerShell 5.1 would write UTF-16). Pins also hold back security fixes
 # of transitive packages until the file is regenerated.
 # The DuckDB extensions (httpfs, postgres, ducklake) are versioned per DuckDB version (the pinned duckdb
-# decides the extension repository, e.g. extensions.duckdb.org/v2.0.0/). Only the build of an
+# decides the extension repository, e.g. extensions.duckdb.org/v2.0.1/). Only the build of an
 # extension within that version cannot be pinned (INSTALL ... VERSION is not available for core
 # extensions); the build ids appear in the log of `python -m oog.install_extensions`.
 #
@@ -110,14 +110,14 @@ ARG AANTJE_VERSION=latest
 RUN --mount=type=bind,source=images/workbench/aantje,target=/tmp/aantje \
     --mount=type=bind,source=images/workbench/code-server/aantje-connections.json,target=/tmp/aantje-connections.json \
     case "$(uname -m)" in x86_64) plat=linux-x64 ;; aarch64) plat=linux-arm64 ;; *) plat=unknown ;; esac \
- && vsix="$(ls /tmp/aantje/aantje-"$plat"*.vsix 2>/dev/null | head -n 1)" \
+ && vsix="$(ls /tmp/aantje/aantje-dev-"$plat"*.vsix 2>/dev/null | head -n 1)" \
  && data="$(mktemp -d)" \
- && { [ -n "$vsix" ] && echo "aantje: installing $vsix" || { echo "aantje: no VSIX for $plat in images/workbench/aantje, installing teitelberg.aantje ($AANTJE_VERSION) from Open VSX"; vsix=teitelberg.aantje; [ "$AANTJE_VERSION" = latest ] || vsix="$vsix@$AANTJE_VERSION"; }; } \
+ && { [ -n "$vsix" ] && echo "aantje: installing $vsix" || { echo "aantje: no VSIX for $plat in images/workbench/aantje, installing teitelberg.aantje-dev ($AANTJE_VERSION) from Open VSX"; vsix=teitelberg.aantje-dev; [ "$AANTJE_VERSION" = latest ] || vsix="$vsix@$AANTJE_VERSION"; }; } \
  && NODE_NO_WARNINGS=1 code-server --config "$data/config.yaml" --user-data-dir "$data" \
       --extensions-dir /opt/oog/extensions --install-extension "$vsix" \
  && ids="$(NODE_NO_WARNINGS=1 code-server --config "$data/config.yaml" --user-data-dir "$data" \
       --extensions-dir /opt/oog/extensions --list-extensions)" \
- && case "$ids" in *teitelberg.aantje*) ;; *) echo "teitelberg.aantje is not listed after the install" >&2; exit 1 ;; esac \
+ && case "$ids" in *teitelberg.aantje-dev*) ;; *) echo "teitelberg.aantje-dev is not listed after the install" >&2; exit 1 ;; esac \
  && rm -rf "$data" \
  && install -D -m 644 /tmp/aantje-connections.json /opt/oog/code-server/aantje-connections.json
 

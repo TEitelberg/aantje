@@ -93,7 +93,7 @@ export function lakesSetup(lakes: readonly AttachedLake[], platform?: NodeJS.Pla
 // lake with an S3 data path autoloads httpfs before autoload is switched off. Quack sends its requests through httpfs,
 // so a Quack catalog always loads it. The extensions load before the autoload switches go off after the ATTACH, so they
 // need no allow-list entry.
-function lakeExtensions(access: DataAccess, platform: NodeJS.Platform | undefined): string[] {
+export function lakeExtensions(access: DataAccess, platform: NodeJS.Platform | undefined): string[] {
   const { profile, storage } = access;
   const statements = ['INSTALL ducklake', 'LOAD ducklake'];
   const metadataExtension = METADATA_EXTENSIONS[profile.kind];
@@ -113,8 +113,7 @@ function attachedLake(lake: AttachedLake): string[] {
   const { access, alias } = lake;
   return lakeAttach(access, {
     alias,
-    // Quack accepts READ_ONLY without enforcing it, and newer quack builds refuse it; its attach only must not create a
-    // lake.
+    // Quack refuses READ_ONLY (DuckDB 2.0.0 accepted it without enforcing it); its attach only must not create a lake.
     mode: access.profile.kind === 'quack' ? ['CREATE_IF_NOT_EXISTS false'] : ['READ_ONLY'],
     snapshot: lake.atSnapshot ? access.snapshot : undefined,
     storageSecret: lake.scope === null ? undefined : `aantje_storage_${alias}`,
@@ -184,8 +183,12 @@ export function firstSchemaQuery(): string {
 
 // After the ATTACH nothing installs or loads an extension, so the SQL of a view cannot pull in another core extension.
 // Persistent secrets are switched off at instance creation (`instanceOptions`): DuckDB refuses it once a secret was
-// used.
-const STOP_EXTENSIONS = ['SET autoinstall_known_extensions = false', 'SET autoload_known_extensions = false'];
+// used. The sessions and engines of an optional module's connections run these too, before any statement that holds a
+// path or a secret, so a switch added here reaches them.
+export const STOP_EXTENSIONS = [
+  'SET autoinstall_known_extensions = false',
+  'SET autoload_known_extensions = false',
+];
 
 function sessionSettings(): string[] {
   return [
@@ -209,8 +212,8 @@ export function columnsQuery(table: TableRef): string {
 // the lake, and a lake can lack `main` (DuckLake lets it be dropped).
 
 /** The newest snapshot, also when the lake is attached at an older one. */
-export function newestSnapshotQuery(alias: string = LAKE): string {
-  return `SELECT max(snapshot_id) FROM ducklake_snapshots('${alias}')`;
+export function newestSnapshotQuery(): string {
+  return `SELECT max(snapshot_id) FROM ducklake_snapshots('${LAKE}')`;
 }
 
 /** The stored data path; NULL when there is none. */
@@ -221,6 +224,11 @@ export function dataPathQuery(alias: string = LAKE): string {
 /** The first snapshot after `snapshot` the catalog still has (expired ones are gone), or NULL. */
 export function nextSnapshotQuery(snapshot: number): string {
   return `SELECT min(snapshot_id) FROM ducklake_snapshots('${LAKE}') WHERE snapshot_id > ${snapshot}`;
+}
+
+/** Whether the catalog still has `snapshot`: `table_changes` refuses an expired start. */
+export function snapshotExistsQuery(snapshot: number): string {
+  return `SELECT count(*) FROM ducklake_snapshots('${LAKE}') WHERE snapshot_id = ${snapshot}`;
 }
 
 /** The column names of `table_changes`, where DuckDB renames table columns that clash with the feed columns. */
@@ -237,8 +245,9 @@ export function changesQuery(
   start: number,
   end: number,
   columns: readonly string[],
+  after: number = start - 1,
 ): string {
-  return `SELECT * FROM ${realChanges(table, start, end, columns)} ORDER BY snapshot_id, rowid, CASE change_type WHEN 'update_postimage' THEN 1 ELSE 0 END LIMIT ${PREVIEW_LIMIT + 1}`;
+  return `SELECT * FROM ${realChanges(table, start, end, columns)} WHERE snapshot_id > ${after} ORDER BY snapshot_id, rowid, CASE change_type WHEN 'update_postimage' THEN 1 ELSE 0 END LIMIT ${PREVIEW_LIMIT + 1}`;
 }
 
 /** Rows of each change type per snapshot of the range. */
@@ -247,8 +256,9 @@ export function changeCountsQuery(
   start: number,
   end: number,
   columns: readonly string[],
+  after: number = start - 1,
 ): string {
-  return `SELECT snapshot_id, change_type, count(*) FROM ${realChanges(table, start, end, columns)} GROUP BY snapshot_id, change_type`;
+  return `SELECT snapshot_id, change_type, count(*) FROM ${realChanges(table, start, end, columns)} WHERE snapshot_id > ${after} GROUP BY snapshot_id, change_type`;
 }
 
 // `table_changes` without no-op updates: `ducklake_rewrite_data_files` rewrites a partly deleted file's rows under the

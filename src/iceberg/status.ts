@@ -29,7 +29,8 @@ export const PROBLEM_TEXT: Readonly<Record<TableProblem, string>> = {
 /** What the Iceberg catalog says of one table. Snapshot ids are text: they are 64 bit. */
 export type IcebergFact =
   | { readonly kind: 'table'; readonly current: string | undefined; readonly log: readonly string[] }
-  | { readonly kind: 'missing' }
+  /** `lost`: the catalog lists the table, but its metadata is gone; the catalog's message. */
+  | { readonly kind: 'missing'; readonly lost?: string }
   | { readonly kind: 'error'; readonly message: string };
 
 /** A snapshot that changed a table, with what it did to it (inserted, deleted, altered, renamed, ...). */
@@ -105,6 +106,9 @@ export function judge(
       checkError = fact?.kind === 'error' ? fact.message : 'The Iceberg catalog was not asked.';
     } else if (fact.kind === 'missing') {
       found.add('iceberg-missing');
+      if (fact.lost !== undefined) {
+        checkError = `The catalog lists the table, but its data is gone (${fact.lost}). A sync writes it new.`;
+      }
     } else {
       current = fact.current;
       if (record.icebergSnapshot === undefined) {

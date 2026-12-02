@@ -6,7 +6,7 @@ import type { TableRef } from '../types';
 
 // The statements of the guard; none of them runs the SQL that a catalog stores.
 
-export type Rows = (sql: string) => Promise<unknown[][]>;
+export type Rows = (sql: string) => Promise<readonly (readonly unknown[])[]>;
 
 // The catalog database the DuckLake extension attaches next to a lake; it holds `ducklake_view` and `ducklake_macro`.
 const metadataOf = (alias: string): string => `__ducklake_metadata_${alias}`;
@@ -44,15 +44,82 @@ export function relationsQuery(table: TableRef, snapshot: string, alias: string 
   return `${found('view', 'ducklake_view', 'view_name')} UNION ALL ${found('table', 'ducklake_table', 'table_name')}`;
 }
 
-// The views of the lake visible at the snapshot whose folded name is one of `names` (every schema; which one DuckDB
-// resolves a reference to depends on the view that holds it, so all of them are followed, which can only refuse more).
-export function viewsQuery(snapshot: string, names: ReadonlySet<string>): string {
-  return `SELECT 'view', s.schema_name, v.view_name, json_serialize_sql(v.sql) FROM ${METADATA}.ducklake_view v JOIN ${METADATA}.ducklake_schema s ON s.schema_id = v.schema_id WHERE ${inNames('v.view_name', names)} AND ${visible('v', snapshot)} AND ${visible('s', snapshot)}`;
+// The snapshot that DuckLake reads the lake at in the transaction that runs it, as an SQL expression: the first read of the
+// lake of a transaction fixes it, and the statement of that transaction binds its views at it (a lake attached at an
+// older snapshot, at that one). The reads of a statement of the MCP tools and of a relation of the preview are judged at
+// it, so that the check and the statement see the same views, also on a PostgreSQL catalog or a SQLite one in WAL mode,
+// where a read of the catalog tables in the same transaction sees what another process committed since (the newest
+// `snapshot_id` there is not the snapshot of the transaction).
+export function transactionSnapshot(alias: string = LAKE): string {
+  return `(SELECT id FROM ducklake_current_snapshot('${alias}'))`;
+}
+
+// The last reads of the guard, of the preview and of the MCP tools alike: how many snapshots up to `snapshot`, the
+// snapshot of the transaction, DuckLake holds in its own transaction (`ducklake_snapshots` answers from the catalog that
+// it loaded at the first read of the transaction), against how many the catalog tables hold and whether they hold
+// `snapshot` itself, in the transaction that began at the first read of the guard, which can be later. An expiry between
+// the two deletes the rows of a snapshot, the current one's as well as a version that `AT` asks for, and the reads of the
+// guard then missed them: the counts differ. On a Quack server `ducklake_snapshots` lists what the catalog holds now, up
+// to the snapshot of the transaction, so there the counts agree after an expiry, and only `snapshot` itself, gone from the
+// catalog tables, tells it. Two statements: a Quack server cannot run two scans in one.
+function lakeSnapshotsQuery(snapshot: string, alias: string = LAKE): string {
+  return `SELECT count(*) FROM ducklake_snapshots('${alias}') WHERE snapshot_id <= ${String(Number(snapshot))}`;
+}
+
+function catalogSnapshotsQuery(snapshot: string, alias: string = LAKE): string {
+  const n = String(Number(snapshot));
+  return `SELECT count(*), count(*) FILTER (WHERE snapshot_id = ${n}) FROM ${metadataOf(alias)}.ducklake_snapshot WHERE snapshot_id <= ${n}`;
+}
+
+/**
+ * Whether the catalog tables still hold what DuckLake holds up to `snapshot`, the snapshot of the transaction, and that
+ * snapshot itself. When they do not, an expiry deleted rows between the reads of the guard, and what it read does not
+ * say what the engine binds: nothing it concluded from them may be trusted.
+ */
+export async function catalogKeepsSnapshot(
+  rows: Rows,
+  snapshot: string,
+  alias: string = LAKE,
+): Promise<boolean> {
+  const held = (await rows(lakeSnapshotsQuery(snapshot, alias)))[0]?.[0];
+  const [upTo, current] = (await rows(catalogSnapshotsQuery(snapshot, alias)))[0] ?? [];
+  return Number(upTo) === Number(held) && Number(current) === 1;
+}
+
+// The rows of the catalog whose folded `column` is one of `names` and that exist at the snapshot, or whose is one of
+// `every`, whatever the snapshot: a statement that reads a view `AT (VERSION => n)` binds the view as it was then.
+function matching(
+  alias: string,
+  column: string,
+  snapshot: string,
+  names: ReadonlySet<string>,
+  every: ReadonlySet<string>,
+): string {
+  const current =
+    names.size === 0
+      ? 'false'
+      : `${inNames(`${alias}.${column}`, names)} AND ${visible(alias, snapshot)} AND ${visible('s', snapshot)}`;
+  return every.size === 0 ? current : `(${current}) OR ${inNames(`${alias}.${column}`, every)}`;
+}
+
+// The views of the lake at the snapshot whose folded name is one of `names`, and every version of those named in `every`
+// (every schema; which one DuckDB resolves a reference to depends on the view that holds it, so all of them are followed,
+// which can only refuse more).
+export function viewsQuery(
+  snapshot: string,
+  names: ReadonlySet<string>,
+  every: ReadonlySet<string> = new Set(),
+): string {
+  return `SELECT 'view', s.schema_name, v.view_name, json_serialize_sql(v.sql) FROM ${METADATA}.ducklake_view v JOIN ${METADATA}.ducklake_schema s ON s.schema_id = v.schema_id WHERE ${matching('v', 'view_name', snapshot, names, every)}`;
 }
 
 // A scalar macro stores an expression, a table macro a query.
-export function macrosQuery(snapshot: string, names: ReadonlySet<string>): string {
-  return `SELECT 'macro', s.schema_name, m.macro_name, json_serialize_sql(CASE WHEN i.type = 'scalar' THEN 'SELECT ' || i.sql ELSE i.sql END) FROM ${METADATA}.ducklake_macro m JOIN ${METADATA}.ducklake_macro_impl i ON i.macro_id = m.macro_id JOIN ${METADATA}.ducklake_schema s ON s.schema_id = m.schema_id WHERE ${inNames('m.macro_name', names)} AND ${visible('m', snapshot)} AND ${visible('s', snapshot)}`;
+export function macrosQuery(
+  snapshot: string,
+  names: ReadonlySet<string>,
+  every: ReadonlySet<string> = new Set(),
+): string {
+  return `SELECT 'macro', s.schema_name, m.macro_name, json_serialize_sql(CASE WHEN i.type = 'scalar' THEN 'SELECT ' || i.sql ELSE i.sql END) FROM ${METADATA}.ducklake_macro m JOIN ${METADATA}.ducklake_macro_impl i ON i.macro_id = m.macro_id JOIN ${METADATA}.ducklake_schema s ON s.schema_id = m.schema_id WHERE ${matching('m', 'macro_name', snapshot, names, every)}`;
 }
 
 // The tables of the lake visible at the snapshot whose folded name is one of `names`, as schema and table.

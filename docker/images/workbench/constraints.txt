@@ -11,7 +11,7 @@ charset-normalizer==3.5.2
 comm==0.2.3
 debugpy==1.8.22
 distro==1.9.0
-duckdb==2.0.0
+duckdb==2.0.1
 duckdb_engine==0.17.0
 executing==2.3.0
 fastjsonschema==2.22.2

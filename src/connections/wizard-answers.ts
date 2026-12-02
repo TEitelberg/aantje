@@ -1,9 +1,10 @@
 // The answers of the connection wizard and how they map to a profile and back: what Add Connection starts with, what
 // Edit Connection prefills from the profile, and the profile that the answers describe.
+import { homedir } from 'node:os';
 import type { StoredValueName } from '../storage/config';
 import { fileRootsAnswer, fileRootsOf } from './file-roots';
 import type { ConnectionKind, ConnectionProfile, PostgresProfile } from './profile';
-import { DEFAULT_PORT, DEFAULT_QUACK_PORT, effectiveStorage } from './profile';
+import { DEFAULT_PORT, DEFAULT_QUACK_PORT, effectiveStorage, expandHome } from './profile';
 import { blankStorageAnswers, sameStorage, storageAnswersOf, storageOf } from './storage-steps';
 import type { StorageField } from './storage-steps';
 
@@ -125,7 +126,15 @@ export function toProfile(
   const storage = asked === undefined ? {} : { storage: asked };
   const fileRoots = fileRootsOf(existing, answers.fileRoots);
   if (kind !== 'postgres') {
-    return { id, name: answers.name, kind, path: answers.path, ...storage, ...fileRoots, ...readOnly };
+    return {
+      id,
+      name: answers.name,
+      kind,
+      path: expandHome(answers.path, homedir()),
+      ...storage,
+      ...fileRoots,
+      ...readOnly,
+    };
   }
   const previous = existing?.kind === 'postgres' ? existing : undefined;
   // A profile with the legacy `azureAccount` stays as it is while its storage answers describe the same storage; the

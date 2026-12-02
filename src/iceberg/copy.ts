@@ -8,7 +8,7 @@ import { loadEngine } from '../duckdb/engine';
 import { extensionFailure, scrubbed } from '../duckdb/messages';
 import { AantjeError } from '../errors';
 import { extraCastsOf, selectList } from './mapping';
-import { leftoverCleanup, tokenRenewal } from './renew';
+import { leftoverCleanup, lostCleanup, tokenRenewal } from './renew';
 import { ICEBERG, icebergSetup } from './statements';
 import { targetPlace } from './target';
 import type { IcebergTarget } from './target';
@@ -65,6 +65,8 @@ export interface TableCopy extends TableRef {
   readonly rows?: number;
   /** The Iceberg snapshot that the copy wrote. */
   readonly icebergSnapshot?: string;
+  /** The metadata file that the copy left, for the conversion of a Fabric lakehouse. */
+  readonly icebergMetadata?: string;
   /** Columns that Iceberg got as another type, for example `id: UBIGINT as DECIMAL(20,0)`. */
   readonly converted?: readonly string[];
   /** True when the table was written partitioned like the DuckLake table. */
@@ -183,6 +185,7 @@ export async function copyToIceberg(request: CopyRequest, signal?: AbortSignal):
         hidden,
       );
       const leftover = leftoverCleanup(target, token, request.stepDone);
+      const lost = lostCleanup(target, token, request.stepDone);
       await createNamespaces(
         (sql) => connection.run(sql),
         rows,
@@ -212,9 +215,13 @@ export async function copyToIceberg(request: CopyRequest, signal?: AbortSignal):
         const destination = icebergTable(iceberg);
         try {
           await connection.run(`CREATE SCHEMA IF NOT EXISTS ${ICE}.${quoteIdentifier(iceberg.namespace)}`);
-          if (replace) await connection.run(`DROP TABLE ${destination}`);
-          // An empty table that a failed write left (DuckDB does not list it) would refuse the create.
-          else await leftover(iceberg);
+          if (replace) {
+            // A table whose data is gone is dropped through the catalog: DuckDB fails to load it, even to drop it.
+            if (!(await lost(iceberg))) await connection.run(`DROP TABLE ${destination}`);
+          } else {
+            // An empty table that a failed write left (DuckDB does not list it) would refuse the create.
+            await leftover(iceberg);
+          }
           const partitioned = request.partitions?.get(tableKey(table));
           await connection.run('BEGIN TRANSACTION');
           try {
@@ -243,7 +250,7 @@ export async function copyToIceberg(request: CopyRequest, signal?: AbortSignal):
               rows: Number(result.rowsChanged),
               ...(converted.length === 0 ? {} : { converted }),
               ...(partitioned === undefined ? {} : { partitioned: true as const }),
-              icebergSnapshot: await icebergSnapshotOf(rows, destination),
+              ...stateFields(await icebergStateOf(rows, destination)),
             };
           } catch (failure) {
             await connection.run('ROLLBACK').catch(() => undefined);
@@ -295,19 +302,41 @@ export async function createNamespaces(
   }
 }
 
-/** The newest Iceberg snapshot of the table as text (the ids are 64 bit); undefined when the extension cannot say. */
-export async function icebergSnapshotOf(
+/** The fields of a written table that `icebergStateOf` fills: none for what the catalog does not say. */
+export const stateFields = (
+  state: IcebergState,
+): { readonly icebergSnapshot?: string; readonly icebergMetadata?: string } => ({
+  ...(state.snapshot === undefined ? {} : { icebergSnapshot: state.snapshot }),
+  ...(state.metadataLocation === undefined ? {} : { icebergMetadata: state.metadataLocation }),
+});
+
+/** What the catalog says of an Iceberg table that a copy or a sync just wrote (#477). */
+export interface IcebergState {
+  /** The current snapshot as text (the ids are 64 bit); not the newest one, which differs after a rollback. */
+  readonly snapshot?: string;
+  /** The metadata file of that state, which the conversion log of a Fabric lakehouse names once it converted it. */
+  readonly metadataLocation?: string;
+}
+
+/**
+ * The current snapshot and the metadata file of the table `table` (`ice."ns"."t"`), from the answer of the catalog that
+ * DuckDB's iceberg extension reads; empty when it cannot say.
+ */
+export async function icebergStateOf(
   rows: (sql: string) => Promise<unknown[][]>,
   table: string,
-): Promise<string | undefined> {
+): Promise<IcebergState> {
   try {
-    const found = await rows(
-      `SELECT CAST(snapshot_id AS VARCHAR) FROM iceberg_snapshots(${table}) ORDER BY sequence_number DESC LIMIT 1`,
+    const [row] = await rows(
+      `SELECT json_extract_string(CAST(metadata AS JSON), '$."current-snapshot-id"'), metadata_location FROM iceberg_load_table_response(${quoteLiteral(table)})`,
     );
-    const id = found[0]?.[0];
-    return typeof id === 'string' ? id : undefined;
+    const [snapshot, location] = row ?? [];
+    return {
+      ...(typeof snapshot === 'string' && snapshot !== '-1' ? { snapshot } : {}),
+      ...(typeof location === 'string' && location !== '' ? { metadataLocation: location } : {}),
+    };
   } catch {
-    return undefined;
+    return {};
   }
 }
 

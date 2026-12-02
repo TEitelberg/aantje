@@ -82,11 +82,21 @@ export async function openDuckdb({ path, statementTimeoutMs }: DuckdbOptions): P
 // On Windows DuckDB's exclusive write handle blocks plain readers (EBUSY). Elsewhere only DuckDB sees the lock (see
 // `openError`).
 async function assertReadable(path: string): Promise<void> {
+  let folder: boolean;
   try {
-    await (await open(path, 'r')).close();
+    const handle = await open(path, 'r');
+    try {
+      folder = (await handle.stat()).isDirectory();
+    } finally {
+      await handle.close();
+    }
   } catch (cause) {
     const code = isErrnoException(cause) ? cause.code : undefined;
     throw code === 'EBUSY' ? lockedError(path, cause) : unreadableFile(path, code, cause);
+  }
+  // Outside Windows a folder opens for reading too, and DuckDB would fail on it with a message of its own (#197).
+  if (folder) {
+    throw unreadableFile(path, 'EISDIR', undefined);
   }
 }
 

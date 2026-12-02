@@ -1,6 +1,6 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { quoteLiteral } from '../catalog/ddl';
 import type { GridValue } from '../data/types';
 import type { ProfileReport } from '../tips/collect';
@@ -28,6 +28,20 @@ const tipsOf = (
   options.tips
     ? options.tips({ json, ...(memoryLimit ? { memoryLimit } : {}) }).catch(() => [])
     : Promise.resolve([]);
+
+/**
+ * Whether the profiler's file holds a profile: DuckDB 2.0.1 writes `{ "result": "error" }` for a statement that failed,
+ * an object without the `query` of a profile. Text that is no JSON counts as a profile and shows as DuckDB wrote it.
+ */
+function isProfile(text: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return true;
+  }
+  return typeof parsed !== 'object' || parsed === null || 'query' in parsed;
+}
 
 /** The plan of `EXPLAIN (ANALYZE, FORMAT JSON)` in a result set, which has the figures of the JSON profiler. */
 function analyzedPlanOf(event: SqlEvent): string | undefined {
@@ -70,7 +84,7 @@ export function analysis(options: ProfilerOptions): RunAround {
  * Statistics: one run of a statement with DuckDB's profiler. Before it, the session's profiler settings are saved and the
  * profiler writes JSON into a new temporary file; after it they are put back and the profile goes to the results of the
  * statement as a `profile` event, which draws the table, the charts and Text Statistics from it. No profile is shown
- * when the statement wrote none, because it failed or was cancelled.
+ * when the statement failed or was cancelled.
  */
 export function profiler(options: ProfilerOptions = {}): RunAround {
   let folder: string | undefined;
@@ -80,15 +94,22 @@ export function profiler(options: ProfilerOptions = {}): RunAround {
 
   return {
     async before(run) {
-      // The memory limit is only read, for the tip about spilling; it is not changed.
+      // The memory limit is only read, for the tip about spilling; it is not changed. The temporary directory of the session
+      // holds the file of the profile: a session whose files are restricted (the MCP tools) may write nowhere else.
       const rows = await run(
-        `SELECT ${[...SETTINGS, 'memory_limit'].map((name) => `current_setting(${quoteLiteral(name)})`).join(', ')}`,
+        `SELECT ${[...SETTINGS, 'memory_limit', 'temp_directory'].map((name) => `current_setting(${quoteLiteral(name)})`).join(', ')}`,
       );
       const values = rows[0] ?? [];
       saved = values.slice(0, SETTINGS.length);
       const limit = values[SETTINGS.length];
       memoryLimit = typeof limit === 'string' ? limit : undefined;
-      folder = await mkdtemp(join(tmpdir(), 'aantje-profile-'));
+      const temporary = values[SETTINGS.length + 1];
+      folder = await mkdtemp(
+        join(
+          typeof temporary === 'string' && isAbsolute(temporary) ? temporary : tmpdir(),
+          'aantje-profile-',
+        ),
+      );
       // DuckDB takes a .json output file only once the profiler writes JSON. Coverage ALL comes last, so that only the
       // statement itself is profiled, also when it writes.
       await run(
@@ -132,6 +153,7 @@ export function profiler(options: ProfilerOptions = {}): RunAround {
       } catch {
         return [];
       }
+      if (!isProfile(text)) return [];
       // The results page reads the JSON; a broken one shows as DuckDB wrote it. The tips come with the profile, so that
       // its tabs come in their order at once.
       const tips = await tipsOf(options, text, memoryLimit);

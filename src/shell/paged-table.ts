@@ -1,8 +1,8 @@
 /// <reference lib="dom" />
 // A table that a filter box narrows and that shows its rows a page at a time. The first cell of each row is a button
-// that selects it, or its text in a table whose rows are not picked; the page keeps the selection and is told about the
-// text of the box and the page shown. The module needs nothing of the shell but `el`; its rules are PAGED_TABLE_CSS,
-// which the stylesheet of the shell includes.
+// that selects it, a button that opens something for it, or its text in a table whose rows are not picked; the page
+// keeps the selection and is told about the text of the box and the page shown. The module needs nothing of the shell
+// but `el`; its rules are PAGED_TABLE_CSS, which the stylesheet of the shell includes.
 import { el } from './dom';
 
 /** The rows of a page when the report names no other number: about one screen of a report. */
@@ -56,10 +56,16 @@ export interface PagedTableSpec<Key> {
   /** A second row with a mark of its own, such as the second snapshot of a comparison. */
   readonly other?: Key | undefined;
   /**
-   * A click on the button of a row, or Enter on it; `extend` when Ctrl or Cmd was held. Without it the first cell holds
-   * the label as text, and a click on a row does nothing.
+   * A click on the button of a row, or Enter on it; `extend` when Ctrl or Cmd was held. Without it (and without
+   * `onOpen`) the first cell holds the label as text, and a click on a row does nothing.
    */
   readonly onSelect?: (key: Key, extend: boolean) => void;
+  /**
+   * A click on the button of a row, or Enter on it, opens something for the row, another report for example: the button
+   * looks like a link and has no pressed state, and no row is marked. Without `onSelect` the first cell holds this
+   * button; with it, `onSelect` wins.
+   */
+  readonly onOpen?: (key: Key) => void;
   /** The text of the box or the page changed. */
   readonly onChange?: (view: PagedView) => void;
 }
@@ -185,17 +191,26 @@ export function pagedTable<Key>(spec: PagedTableSpec<Key>): PagedTable<Key> {
   box.append(grid);
   const table = el('div', 'paged');
 
-  function pickOf(entry: PagedRow<Key>, onSelect: NonNullable<PagedTableSpec<Key>['onSelect']>): HTMLElement {
-    const pick = el('button', 'pick', entry.label);
-    pick.setAttribute('aria-label', entry.description ?? entry.label);
-    pick.addEventListener('click', (event) => onSelect(entry.key, event.ctrlKey || event.metaKey));
-    return pick;
+  function buttonOf(
+    entry: PagedRow<Key>,
+    className: string,
+    onClick: (event: MouseEvent) => void,
+  ): HTMLElement {
+    const button = el('button', className, entry.label);
+    button.setAttribute('aria-label', entry.description ?? entry.label);
+    button.addEventListener('click', onClick);
+    return button;
   }
 
   function rowOf(entry: PagedRow<Key>): HTMLElement {
-    const pick = spec.onSelect ? pickOf(entry, spec.onSelect) : undefined;
+    const { onSelect, onOpen } = spec;
+    const pick = onSelect
+      ? buttonOf(entry, 'pick', (event) => onSelect(entry.key, event.ctrlKey || event.metaKey))
+      : undefined;
+    // A button that opens picks nothing: it is not one of the marks, so it never gets a pressed state.
+    const open = !onSelect && onOpen ? buttonOf(entry, 'link', () => onOpen(entry.key)) : undefined;
     const cell = el('td', spec.columns[0]?.className);
-    cell.append(pick ?? entry.label);
+    cell.append(pick ?? open ?? entry.label);
     const row = el('tr');
     row.append(
       cell,
@@ -274,8 +289,13 @@ export function pagedTable<Key>(spec: PagedTableSpec<Key>): PagedTable<Key> {
   };
 }
 
-/** The filter box and the pages beside it, the inert buttons at the ends, and the marked rows. */
+/**
+ * The filter box and the pages beside it, the inert buttons at the ends, the marked rows, and the button that looks like
+ * a link (`button.link`: the name of a row that opens something, which a page may use in other tables too).
+ */
 export const PAGED_TABLE_CSS = `
+button.link { padding: 0; color: inherit; background: none; border: 0; font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
+button.link:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
 .pager { display: flex; flex-wrap: wrap; align-items: center; margin-left: auto; }
 .pager-status { margin: 0 8px 0 4px; color: var(--vscode-descriptionForeground); white-space: nowrap; }
 .pager button[aria-disabled="true"] { opacity: 0.5; cursor: default; }

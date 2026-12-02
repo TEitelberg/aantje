@@ -1,7 +1,7 @@
 import { foldIdentifier, sameIdentifier } from '../catalog/ddl';
 import type { ColumnInfo, SchemaInfo } from '../catalog/model';
 import { EMPTY_CATALOG, nameOf } from './catalog';
-import type { SqlCatalog, SqlEntry } from './catalog';
+import type { ForeignCatalog, SqlCatalog, SqlEntry } from './catalog';
 import type { ScopeRelation } from './context';
 import type { TextColumn, TextColumns } from './context-columns';
 
@@ -16,6 +16,8 @@ export interface Lookup {
   columns(entry: SqlEntry): Promise<readonly ColumnInfo[]>;
   /** The reads of view columns that `columns` found running, so it answered without them; settles when they end. */
   pending(): Promise<void> | undefined;
+  /** The catalogs of optional modules besides the lake (`alias.schema.table`); none when a read fails. */
+  readonly foreign: readonly ForeignCatalog[];
   /** The remaining catalog reads; a failed read gives an empty result. */
   readonly catalog: SqlCatalog;
 }
@@ -65,7 +67,11 @@ export async function openLookup(source: SqlCatalog): Promise<Lookup> {
     layout: (schema, table) => source.layout(schema, table).catch(() => EMPTY_CATALOG.layout(schema, table)),
     at: (snapshot) => source.at(snapshot),
   };
-  const [schemas, entries] = await Promise.all([catalog.schemas(), catalog.entries()]);
+  const [schemas, entries, foreign] = await Promise.all([
+    catalog.schemas(),
+    catalog.entries(),
+    safely(() => source.foreign?.() ?? Promise.resolve([])),
+  ]);
   const bySchema = new Map<string, Map<string, SqlEntry>>();
   for (const entry of entries) {
     const key = foldIdentifier(entry.schema.name);
@@ -79,6 +85,7 @@ export async function openLookup(source: SqlCatalog): Promise<Lookup> {
     lake: catalog.lake,
     schemas,
     entries,
+    foreign,
     schema: (name) => schemas.find((schema) => sameIdentifier(schema.name, name)),
     entry: (schema, name) => bySchema.get(foldIdentifier(schema))?.get(foldIdentifier(name)),
     entriesOf: (schema) => [...(bySchema.get(foldIdentifier(schema))?.values() ?? [])],

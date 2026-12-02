@@ -16,6 +16,8 @@ export interface Reference {
   readonly location?: number;
   /** Of a relation with an `AT (...)` clause: the snapshot of `VERSION => n`; undefined for any other clause. */
   readonly at?: { readonly version: number | undefined };
+  /** Of a relation with an alias: the alias as the tree gives it. */
+  readonly alias?: string;
 }
 
 export interface References {
@@ -49,11 +51,16 @@ export function atClauseOf(node: Record<string, unknown>): Reference['at'] {
   return { version: clause['unit'] === 'VERSION' && /^\d+$/.test(literal) ? Number(literal) : undefined };
 }
 
-// Where a relation stands and the snapshot it names; the keys are left out when the tree has neither.
-function placeOf(node: Record<string, unknown>): Pick<Reference, 'location' | 'at'> {
+// Where a relation stands, the snapshot it names and its alias; the keys are left out when the tree has none.
+function placeOf(node: Record<string, unknown>): Pick<Reference, 'location' | 'at' | 'alias'> {
   const location = locationOf(node);
   const at = atClauseOf(node);
-  return { ...(location === undefined ? {} : { location }), ...(at ? { at } : {}) };
+  const alias = text(node['alias']);
+  return {
+    ...(location === undefined ? {} : { location }),
+    ...(at ? { at } : {}),
+    ...(alias === '' ? {} : { alias }),
+  };
 }
 
 // A part of the document still to be read, with the CTE names in scope and a table-function flag.

@@ -1,8 +1,7 @@
 import type { CatalogReader } from '../catalog/model';
 import { isMaintenanceAction } from '../catalog/changes';
 import type { ChangeAction } from '../catalog/changes';
-import { readIcebergFacts } from './rest';
-import type { Fetch } from './rest';
+import type { FactsReader } from './facts';
 import { icebergKeyOf, icebergRefOf } from './records';
 import type { IcebergCopyRecord } from './records';
 import { judge } from './status';
@@ -66,13 +65,14 @@ export async function checkCopy(deps: {
   readonly records: readonly IcebergCopyRecord[];
   readonly target: IcebergTarget;
   readonly secret: string | undefined;
-  readonly fetcher?: Fetch;
+  /** Reads the Iceberg side: `readIcebergFacts` of `facts.ts` with the engine, in the product. */
+  readonly facts: FactsReader;
   readonly now?: () => Date;
 }): Promise<IcebergCheck> {
   const { records, target } = deps;
   const [lake, iceberg] = await Promise.all([
     readLakeFacts(deps.reader, records),
-    readIcebergFacts(target, deps.secret, records.map(icebergRefOf), deps.fetcher),
+    deps.facts(target, deps.secret, records.map(icebergRefOf)),
   ]);
   // A catalog that cannot be asked at all is the reason of every table, not a table that is missing.
   const facts =

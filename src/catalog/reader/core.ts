@@ -209,6 +209,7 @@ export function coreReads(run: Run, attempt: Attempt, withCommits: WithCommits):
         name: toText(row.entry_name),
         schemaId: toNumber(row.schema_id),
         schemaName: toText(row.schema_name),
+        ...(row.entry_uuid !== null && row.entry_uuid !== undefined && { uuid: toText(row.entry_uuid) }),
       }));
     },
 

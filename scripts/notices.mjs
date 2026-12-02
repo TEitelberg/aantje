@@ -91,5 +91,7 @@ export function writeNotices({ mapFiles, outFile }) {
       packageDirs(JSON.parse(readFileSync(mapFile, 'utf8')).sources, resolve(mapFile, '..')),
     ),
   );
-  writeFileSync(outFile, renderNotices([...dirs].sort().map(describePackage)));
+  // The licence files of a package may have CRLF (installed on Windows); the file is tracked with LF (.gitattributes), so a
+  // build leaves it as it is (#441).
+  writeFileSync(outFile, renderNotices([...dirs].sort().map(describePackage)).replace(/\r\n?/g, '\n'));
 }

@@ -8,7 +8,7 @@ import type { ViewTrustStore } from '../data/trust';
 import { AantjeError, isAborted, userMessageOf } from '../errors';
 import type { Logger } from '../log';
 import { catalogOfReader } from './catalog';
-import type { SqlCatalog, ViewColumnSource } from './catalog';
+import type { ForeignCatalog, SqlCatalog, ViewColumnSource } from './catalog';
 
 /**
  * The completion catalog per connection; rebuilt when the explorer reconnects (a refresh does) or changes snapshot. A
@@ -19,6 +19,8 @@ export function catalogCache(source: {
   snapshot(connectionId: string): SnapshotId | undefined;
   /** How the catalog of the connection binds its views; without it, views offer no columns. */
   views?(connectionId: string, signal: AbortSignal): ViewColumnSource;
+  /** The catalogs of optional modules besides the lake, for completion; without it there are none. */
+  foreign?(connectionId: string): Promise<readonly ForeignCatalog[]>;
 }): { of(connectionId: string): SqlCatalog | undefined; invalidate(): void } {
   const cache = new Map<
     string,
@@ -40,7 +42,10 @@ export function catalogCache(source: {
       if (hit?.reader === reader && hit.snapshot === snapshot) return hit.catalog;
       drop(connectionId);
       const dropped = new AbortController();
-      const catalog = catalogOfReader(reader, snapshot, 'lake', source.views?.(connectionId, dropped.signal));
+      const own = catalogOfReader(reader, snapshot, 'lake', source.views?.(connectionId, dropped.signal));
+      const catalog: SqlCatalog = source.foreign
+        ? Object.assign(own, { foreign: () => source.foreign?.(connectionId) ?? Promise.resolve([]) })
+        : own;
       cache.set(connectionId, { reader, snapshot, catalog, dropped });
       return catalog;
     },

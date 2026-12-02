@@ -1,4 +1,4 @@
-import { LAYOUT_CSS } from '../shell/style';
+import { HEADER_CSS, LAYOUT_CSS } from '../shell/style';
 import { ICON_BUTTON_CSS } from '../shell/svg-icon';
 import { KIND_VARIABLES } from './chart-colors';
 
@@ -7,14 +7,14 @@ const KIND_CSS = Object.entries(KIND_VARIABLES)
   .map(([kind, [variable, fallback]]) => `.kind-${kind} { background: var(${variable}, ${fallback}); }`)
   .join('\n');
 
-/** The width of every data column of a grid; a longer text is cut with an ellipsis and has a tooltip. */
+/** The width of every data column of a grid until the user drags it (column-resize.ts); a longer text is cut with an ellipsis and has a tooltip. */
 const COLUMN_PX = 200;
 
 /**
  * The only stylesheet of the grid. It is inlined into the page (with the CSP nonce) and uses the theme variables of VS
  * Code and, for the statistics of the columns and a pressed button, the colours of aantje of the shell (LAYOUT_CSS).
  */
-export const GRID_CSS = `${LAYOUT_CSS}
+export const GRID_CSS = `${LAYOUT_CSS}${HEADER_CSS}
 .app { height: 100%; }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 4px 8px; border-bottom: 1px solid var(--vscode-panel-border); }
 .tool-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
@@ -35,7 +35,10 @@ table { border-collapse: separate; border-spacing: 0; font-family: var(--vscode-
 th, td { padding: 2px 8px; border-right: 1px solid var(--vscode-panel-border); border-bottom: 1px solid var(--vscode-panel-border); white-space: nowrap; }
 thead th { position: sticky; top: 0; z-index: 1; padding-top: 4px; text-align: left; font-weight: normal; background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-editor-background)); user-select: none; }
 table.grid thead { position: sticky; top: 0; z-index: 1; }
-table.grid thead th { position: static; }
+table.grid thead th { position: relative; }
+table.grid thead th .grip { position: absolute; top: 0; right: 0; bottom: 0; width: 6px; cursor: col-resize; touch-action: none; }
+table.grid thead th .grip:hover, table.grid thead th.resizing .grip { background: var(--vscode-sash-hoverBorder, var(--vscode-focusBorder)); }
+table.grid thead th.resizing, table.grid thead th.resizing * { cursor: col-resize; }
 table.grid thead th, table.grid thead td { background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-editor-background)); }
 table.grid th, table.grid td { box-sizing: border-box; width: ${COLUMN_PX}px; min-width: ${COLUMN_PX}px; max-width: ${COLUMN_PX}px; overflow: hidden; text-overflow: ellipsis; }
 table.grid .rn { box-sizing: content-box; width: auto; min-width: 0; max-width: none; }
@@ -46,7 +49,7 @@ thead th button.head { display: flex; }
 .head .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: bold; }
 .head .type { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vscode-descriptionForeground); }
 .head .mark { flex: none; }
-thead input { display: block; box-sizing: border-box; width: 100%; min-width: 6em; margin: 4px 0; padding: 1px 4px; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); font: inherit; }
+thead input { display: block; box-sizing: border-box; width: 100%; min-width: 0; margin: 4px 0; padding: 1px 4px; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); font: inherit; }
 tr.stats td { vertical-align: top; padding-top: 4px; padding-bottom: 4px; font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); white-space: normal; }
 tr.stats[hidden] { display: none; }
 svg.spark, div.spark { display: block; width: 100%; height: 28px; margin-bottom: 4px; }

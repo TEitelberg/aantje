@@ -1,6 +1,6 @@
 import type { CatalogInfo, CatalogReader, SchemaInfo, SnapshotId, ViewInfo } from '../catalog/model';
 import type { OpenedCatalog } from '../catalog/open';
-import { isAzureLake } from '../connections/profile';
+import { isAzureLake, openingSignature } from '../connections/profile';
 import type { ConnectionProfile } from '../connections/profile';
 import type { RelationColumn } from '../data/types';
 import { isAantjeError, isAborted, userMessageOf } from '../errors';
@@ -9,9 +9,12 @@ import { silentLogger } from '../log';
 import { byName } from '../order';
 import type { Logger } from '../log';
 import type { IcebergRow } from '../iceberg/service';
+import { connectionOf } from '../optional/context';
+import { optionalTree } from '../optional/tree';
+import type { OptionalTree } from '../optional/tree';
 import type { QueryHistory } from '../sql/history';
-import { tableTooltip } from './format';
 import { listsFiles, readFiles } from './files';
+import { ModuleLevels } from './modules';
 import { filterDescription, ownFilter } from './filter';
 import type { Filters, TreeFilters } from './filter';
 import { readBelow, withFilter } from './levels';
@@ -23,10 +26,12 @@ import {
   folderId,
   applyIcebergRow,
   folderNode,
+  decorateTableNode,
   icebergNode,
   messageNode,
   queryNodes,
   schemaNode,
+  snapshotLimitOf,
 } from './nodes';
 import type { ConnectionNotice, ConnectionState, TreeNode } from './refs';
 
@@ -59,6 +64,10 @@ export interface CatalogTreeDeps {
   };
   /** The filters by name per connection; without it, nothing is filtered. */
   filters?: Pick<TreeFilters, 'of'>;
+  /** How many of the newest snapshots the Snapshots folder lists (the setting), read when a connection is read. */
+  snapshotLimit?: () => number;
+  /** What the optional modules show in the tree (#173); the stand-in shows nothing. */
+  optional?: OptionalTree;
   /** What a connection must show in any status (a delete of its lake that did not finish), and when that changes. */
   notices?: {
     of(connectionId: string): ConnectionNotice | undefined;
@@ -89,8 +98,13 @@ interface Connection {
   readonly node: TreeNode;
   phase: Phase;
   snapshot: SnapshotId | 'latest';
+  // Show All Snapshots: the Snapshots folder lists every snapshot until a refresh or a disconnect.
+  allSnapshots: boolean;
   // Shared by all callers, so a catalog is never opened twice.
   opening?: Promise<void>;
+  // What the last attempt to open the catalog opened with (`openingSignature`): a connection that was edited while it ran
+  // is not what the attempt opened (#426).
+  attempted?: string;
   // Replaced, not cleared, so that late results land nowhere.
   cache: Cache;
 }
@@ -105,9 +119,20 @@ export class CatalogTree {
 
   private readonly icebergListener: { dispose(): void } | undefined;
   private readonly noticeListener: { dispose(): void } | undefined;
+  private readonly optional: OptionalTree;
+  private readonly modules: ModuleLevels;
+  private readonly optionalListener: { dispose(): void };
+  private readonly tablesListener: { dispose(): void } | undefined;
 
   constructor(private readonly deps: CatalogTreeDeps) {
     this.logger = deps.logger ?? silentLogger;
+    this.optional = deps.optional ?? optionalTree;
+    this.modules = new ModuleLevels(this.optional, this.logger);
+    // A module that changed what it shows below a connection makes the tree read that connection's levels again.
+    this.optionalListener = this.optional.onDidChange((connectionId) => this.reread(connectionId));
+    // A module that learned something of the tables of a connection: their tooltips and menus show it, nothing is read;
+    // the pass over the nodes is the one of the Iceberg rows.
+    this.tablesListener = this.optional.onDidChangeTables?.((id) => this.icebergChanged(id));
     this.icebergListener = deps.iceberg?.onDidChange((connectionId) => this.icebergChanged(connectionId));
     this.noticeListener = deps.notices?.onDidChange((connectionId) => {
       const conn = this.connections.get(connectionId);
@@ -117,12 +142,13 @@ export class CatalogTree {
 
   /** One node per profile; connections without a profile are closed and dropped. */
   roots(): TreeNode[] {
-    return this.sync().map((conn) => conn.node);
+    return [...this.sync().map((conn) => conn.node), ...this.modules.roots()];
   }
 
   /** The children at the connection's snapshot; expanding opens a connection unless disconnected on purpose. Cached until refresh. */
   children(node: TreeNode): Promise<TreeNode[]> {
     const conn = this.connections.get(node.ref.connectionId);
+    if (!conn && node.ref.kind === 'module') return this.modules.children(node);
     if (!conn || !node.hasChildren || (node.ref.kind !== 'connection' && conn.phase.status !== 'connected')) {
       return Promise.resolve([]);
     }
@@ -163,7 +189,9 @@ export class CatalogTree {
 
   /** The node this node was read from, while the cached children are valid. */
   parent(node: TreeNode): TreeNode | undefined {
-    return this.connections.get(node.ref.connectionId)?.cache.parents.get(node.id);
+    return (
+      this.connections.get(node.ref.connectionId)?.cache.parents.get(node.id) ?? this.modules.parent(node)
+    );
   }
 
   state(connectionId: string): ConnectionState {
@@ -201,6 +229,7 @@ export class CatalogTree {
     const { phase } = conn;
     conn.phase = { status: 'disconnected', autoConnect: false };
     conn.snapshot = 'latest';
+    conn.allSnapshots = false;
     this.replaceCache(conn);
     this.changed(conn);
     if (phase.status === 'connected') {
@@ -216,6 +245,7 @@ export class CatalogTree {
       ? connections.filter((conn) => conn.profile.id === node.ref.connectionId)
       : connections;
     for (const conn of targets) {
+      conn.allSnapshots = false;
       this.replaceCache(conn);
       if (conn.phase.status === 'connected' || conn.phase.status === 'error') {
         void this.open(conn);
@@ -239,7 +269,10 @@ export class CatalogTree {
     this.emit(node && targets[0]?.node);
   }
 
-  /** A sync to Iceberg was checked: its rows and the tooltips of the copied tables show the result. */
+  /**
+   * A sync to Iceberg was checked, or an optional module learned something of the tables: the rows of the copies and
+   * the tooltips of the tables show it.
+   */
   icebergChanged(connectionId: string): void {
     const conn = this.connections.get(connectionId);
     const rows = this.deps.iceberg?.rows(connectionId) ?? [];
@@ -251,7 +284,7 @@ export class CatalogTree {
           applyIcebergRow(node, row);
           this.emit(node);
         }
-      } else if (conn && this.showIceberg(conn, node)) {
+      } else if (conn && (this.decorateTable(conn, node) || this.modules.restyle(node))) {
         // VS Code keeps the item it was given: a new line in the tooltip needs a change event.
         this.emit(node);
       }
@@ -259,19 +292,19 @@ export class CatalogTree {
   }
 
   /**
-   * The Iceberg state of a synced table: a line below its tooltip, and `Iceberg: n behind` as its description while
-   * the lake changed it after the sync; true when either changed.
+   * What others know of a table: the Iceberg state of a synced table (a line below its tooltip, and `Iceberg: n behind`
+   * as its description while the lake changed it after the sync), and the line of an optional module, which marks the
+   * context value as linked. True when anything changed.
    */
-  private showIceberg(conn: Connection, node: TreeNode): boolean {
+  private decorateTable(conn: Connection, node: TreeNode): boolean {
     if (node.ref.kind !== 'table') return false;
-    const { schema, table } = node.ref;
-    const lines = this.deps.iceberg?.tableLines(conn.profile.id, schema.name, table.name) ?? [];
-    const tooltip = [tableTooltip(schema, table), ...lines].join('\n\n');
-    const description = this.deps.iceberg?.tableHint?.(conn.profile.id, schema.name, table.name);
-    if (tooltip === node.tooltip && description === node.description) return false;
-    node.tooltip = tooltip;
-    node.description = description;
-    return true;
+    const [id, schema, table] = [conn.profile.id, node.ref.schema.name, node.ref.table.name];
+    return decorateTableNode(node, {
+      lines: this.deps.iceberg?.tableLines(id, schema, table) ?? [],
+      hint: this.deps.iceberg?.tableHint?.(id, schema, table),
+      module: this.optional.tableLine?.(id, schema, table),
+      warns: this.optional.tableWarns?.(id, schema, table),
+    });
   }
 
   /** The folder Query History of a connection, once its level was read: the node to fire a change for after a run. */
@@ -309,6 +342,22 @@ export class CatalogTree {
       this.replaceCache(conn);
       this.changed(conn);
     }
+    // A connection of a module of its own has no node of a lake: the whole tree is asked again, roots and all.
+    if (connectionId === undefined || !this.connections.has(connectionId)) {
+      this.modules.clear();
+      for (const listener of [...this.listeners]) listener(undefined);
+    }
+  }
+
+  /**
+   * Show All Snapshots: the Snapshots folder of the connection lists every snapshot until the connection is refreshed or
+   * disconnected. The levels are read again without reopening it; stable ids keep what was expanded.
+   */
+  showAllSnapshots(connectionId: string): void {
+    const conn = this.find(connectionId);
+    if (!conn || conn.allSnapshots) return;
+    conn.allSnapshots = true;
+    this.reread(connectionId);
   }
 
   /** The listener gets the id of each connection that a refresh reloads: what open reports show may be out of date. */
@@ -347,6 +396,8 @@ export class CatalogTree {
   async dispose(): Promise<void> {
     this.icebergListener?.dispose();
     this.noticeListener?.dispose();
+    this.optionalListener.dispose();
+    this.tablesListener?.dispose();
     this.listeners.clear();
     this.refreshListeners.clear();
     const connections = [...this.connections.values()];
@@ -428,6 +479,7 @@ export class CatalogTree {
   // Never rejects.
   private async establish(conn: Connection, previous: Phase): Promise<void> {
     const { profile } = conn;
+    conn.attempted = openingSignature(profile);
     try {
       const { reader, info } = await this.deps.open(profile);
       conn.phase = { status: 'connected', reader, info };
@@ -445,6 +497,16 @@ export class CatalogTree {
     if (previous.status === 'connected') {
       await this.closeReader(previous.reader);
     }
+  }
+
+  /** Whether the catalog that the connection holds (or failed with) was opened for another profile than it has now. */
+  private isStale(conn: Connection): boolean {
+    const { status } = conn.phase;
+    return (
+      (status === 'connected' || status === 'error') &&
+      conn.attempted !== undefined &&
+      conn.attempted !== openingSignature(conn.profile)
+    );
   }
 
   private replaceCache(conn: Connection): void {
@@ -490,7 +552,7 @@ export class CatalogTree {
     for (const child of children) {
       cache.parents.set(child.id, node);
       cache.nodes.set(child.id, child);
-      this.showIceberg(conn, child);
+      this.decorateTable(conn, child);
     }
     return children;
   }
@@ -526,6 +588,7 @@ export class CatalogTree {
         columnsOfView,
         azure: isAzureLake(conn.profile),
         filters: this.filtersOf(conn.profile.id),
+        module: (moduleNode) => this.optional.children(moduleNode, connectionOf(conn.profile)),
       },
       node,
     );
@@ -538,6 +601,9 @@ export class CatalogTree {
     ) {
       await this.open(conn);
     }
+    // The attempt that this read joined may have opened the connection as it was before it was edited to another catalog:
+    // asking again opens the one the connection points to now, so that one Refresh shows its tables (#426).
+    for (let again = 0; again < 3 && this.isStale(conn); again++) await this.open(conn);
     const { phase } = conn;
     switch (phase.status) {
       case 'error':
@@ -555,13 +621,18 @@ export class CatalogTree {
             .toSorted(byName)
             .map((schema) => schemaNode(node, schema))
             .map((schema) => withFilter(schema, ownFilter(filters, schema.ref))),
-          folderNode(node, { folder: 'snapshots', total }),
+          folderNode(node, {
+            folder: 'snapshots',
+            total,
+            limit: conn.allSnapshots ? 'all' : snapshotLimitOf(this.deps.snapshotLimit?.()),
+          }),
           // Quack: the server reads the files, not aantje.
           ...(this.deps.files && conn.profile.kind !== 'quack'
             ? [folderNode(node, { folder: 'files' })]
             : []),
           ...(this.deps.queryHistory?.shown() ? [folderNode(node, { folder: 'queryHistory' })] : []),
           ...(this.deps.iceberg?.rows(conn.profile.id) ?? []).map((row) => icebergNode(node, row)),
+          ...(await this.modules.folders(node, conn.profile)),
         ];
       }
       default:
@@ -621,6 +692,7 @@ function newConnection(profile: ConnectionProfile): Connection {
     },
     phase: { status: 'disconnected', autoConnect: true },
     snapshot: 'latest',
+    allSnapshots: false,
     cache: newCache(),
   };
 }

@@ -7,6 +7,12 @@ import type { Phase } from './errors';
 import { instanceOptions, removeTemporaryFiles } from './instance';
 import type { DataAccess } from './types';
 
+/** What opening an engine takes of the access of a lake: the extension folder, the time limits and the log. */
+export type OpenSettings = Pick<
+  DataAccess,
+  'extensionDirectory' | 'extensionTimeoutMs' | 'timeoutMs' | 'log'
+>;
+
 /** Closes every handle even if one throws, removes the temporary files, then rethrows the first failure. */
 export function closeAll(
   handles: readonly ({ closeSync(): void } | undefined)[],
@@ -41,7 +47,7 @@ export type OpenFailure = (
 /** What every open of the lake needs. */
 interface Opening {
   readonly engine: Engine;
-  readonly access: DataAccess;
+  readonly access: OpenSettings;
   readonly signal: AbortSignal | undefined;
   readonly setup: readonly string[];
   /** The text of the `ABORTED` error. */

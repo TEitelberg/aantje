@@ -16,15 +16,12 @@ body { color: var(--vscode-editor-foreground); background: var(--vscode-editor-b
 `;
 
 /**
- * The stylesheet every report shares; reports add rules, the page inlines it with the CSP nonce.
- * A heading carries its own gap above it. The margin of a heading starting a plain `section` or `div` collapses
- * through the wrapper, keeping the gap to the previous block. A box with a border or padding that starts with a
- * heading sets that heading's margin itself.
- * The header: the logo of aantje as tall as the title and the subtitle together (their line heights are fixed for
- * that: 1.4em and 1em at 1.25, 2px between), the actions to the right while they fit, else on a line of their own. On
- * a dark theme the logo lies on a white tile, so that its navy outline stays visible; the picture is unchanged.
+ * The header of a report, and of a grid of changes: the logo of aantje as tall as the title and the subtitle together
+ * (their line heights are fixed for that: 1.4em and 1em at 1.25, 2px between), the actions to the right while they fit,
+ * else on a line of their own. On a dark theme the logo lies on a white tile, so that its navy outline stays visible;
+ * the picture is unchanged.
  */
-export const SHELL_CSS = `${LAYOUT_CSS}
+export const HEADER_CSS = `
 header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--aantje-control-gap) var(--aantje-section-gap); margin: 0 0 var(--aantje-section-gap); }
 .heading { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
 .titles { min-width: 0; }
@@ -32,7 +29,15 @@ header { display: flex; flex-wrap: wrap; align-items: center; justify-content: s
 body.vscode-dark .aantje-logo, body.vscode-high-contrast .aantje-logo { aspect-ratio: 1; padding: 3px; background: #ffffff; border-radius: 6px; }
 h1 { margin: 0; font-size: 1.4em; line-height: 1.25; font-weight: 600; overflow-wrap: anywhere; }
 .subtitle { margin: 2px 0 0; line-height: 1.25; color: var(--vscode-descriptionForeground); }
-.tabs { display: flex; flex-wrap: wrap; margin: 0 0 var(--aantje-section-gap); border-bottom: 1px solid var(--vscode-panel-border); }
+`;
+
+/**
+ * The stylesheet every report shares; reports add rules, the page inlines it with the CSP nonce.
+ * A heading carries its own gap above it. The margin of a heading starting a plain `section` or `div` collapses
+ * through the wrapper, keeping the gap to the previous block. A box with a border or padding that starts with a
+ * heading sets that heading's margin itself.
+ */
+export const SHELL_CSS = `${LAYOUT_CSS}${HEADER_CSS}.tabs { display: flex; flex-wrap: wrap; margin: 0 0 var(--aantje-section-gap); border-bottom: 1px solid var(--vscode-panel-border); }
 .tab { padding: 6px 14px; color: var(--vscode-tab-inactiveForeground); background: none; border: 0; border-bottom: 2px solid transparent; font: inherit; cursor: pointer; }
 .tab:hover { color: var(--vscode-tab-activeForeground); }
 .tab[aria-selected="true"] { color: var(--vscode-tab-activeForeground); border-bottom-color: var(--aantje-accent); }

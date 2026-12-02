@@ -374,7 +374,7 @@ services:
       context: .
       dockerfile: images/quack/Dockerfile
       args:
-        DUCKDB_VERSION: ${DUCKDB_VERSION:-2.0.0}
+        DUCKDB_VERSION: ${DUCKDB_VERSION:-2.0.1}
     image: oog/quack:${OOG_IMAGE_TAG:-0.1.0}
     pull_policy: never
     <<: *hardening

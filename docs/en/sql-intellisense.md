@@ -103,7 +103,7 @@ export function catalogOfReader(
 - **Window frames.** Inside `OVER (` first PARTITION BY, ORDER BY, ROWS, RANGE and GROUPS; in the frame the words that may come next: BETWEEN, UNBOUNDED PRECEDING and CURRENT ROW after ROWS, PRECEDING and FOLLOWING after an offset, AND after the first bound of BETWEEN, UNBOUNDED FOLLOWING after AND, the EXCLUDE forms after the frame.
 - **Other DuckDB statements.** A FROM-first query goes on with SELECT before the other clauses. PIVOT offers ON, USING and GROUP BY after its table, UNPIVOT NAME and VALUE after INTO. After DESCRIBE and SUMMARIZE the tables come first, then SELECT, FROM and WITH for a query; after EXPLAIN (and EXPLAIN ANALYZE) the statement keywords.
 - **Snippets.** At the start of a statement: `CHECKPOINT lake`, `COMMENT ON TABLE … IS '…'`, `ALTER TABLE … SET PARTITIONED BY (…)`, `ALTER TABLE … SET SORTED BY (…)` and the maintenance calls (`ducklake_merge_adjacent_files`, `ducklake_rewrite_data_files`, `ducklake_flush_inlined_data`, and `ducklake_expire_snapshots`, `ducklake_cleanup_old_files`, `ducklake_delete_orphaned_files` as dry runs). After a table in FROM: `AT (VERSION => …)` and `AT (TIMESTAMP => '…')`. After `ALTER TABLE t`: `SET PARTITIONED BY (…)` and `SET SORTED BY (…)`. Not inside parentheses, after UNION or after WITH.
-- `sql_auto_complete` of DuckDB is not used: it works at the end of the text only, does not complete after `schema.`, knows no alias and gives no signatures.
+- `sql_auto_complete` of DuckDB is not used: it works at the end of the text only, offers after `schema.` the tables of every schema mixed with table functions, offers after `alias.` the columns of every table, and gives no signatures (checked with DuckDB 2.0.1).
 
 ## Hover and signature help
 

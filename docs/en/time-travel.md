@@ -110,7 +110,7 @@ shop.customers changes @15 → @18 · Lake
 4 inserted, 1 updated, 1 deleted (6 changes) after @15 until @18 · @16 +4 · @17 ~1 · @18 −1
 ```
 
-The summary names the first eight snapshots that changed rows and counts the rest. A cut grid adds `showing the first 1000 of 1523 rows`.
+The summary names the first eight snapshots that changed rows and counts the rest. A cut grid adds `showing the first 1000 of 1523 rows`. Above it the grid has the header of a report, the logo of aantje with `Show Changes: shop.customers` and `@15 → @18 · Lake`, and **Column Statistics** computes the figures of each column over the rows of the grid ([Data grid](grid.md#the-changes-of-a-table)).
 
 Decisions:
 
@@ -278,4 +278,4 @@ Checked with DuckDB 2.0.0 and its ducklake extension; `test/unit/restore-lake.te
 - The restore scripts bring back a table, view or macro, not a dropped schema. A restored table gets the layout of today for its rows, and a dropped object comes back with a new id.
 - Compare Snapshots compares up to 200 tables.
 - The changes of a table show at most 1000 rows, without paging, sorting or filter.
-- A range that starts before the table was created, or spans a rename, works, but the grid names the table as at the end. The end must be an existing snapshot. A start whose successor expired moves to the first later snapshot that exists. Rows of a snapshot that expired inside the range are still listed under it.
+- A range that starts before the table was created, or spans a rename, works, but the grid names the table as at the end. The end must be an existing snapshot. A start that has expired moves to the first later snapshot that exists. Rows of a snapshot that expired inside the range are still listed under it, also when it is the successor of the start.

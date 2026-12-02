@@ -33,9 +33,15 @@ export const unsafeInteger = (value: number | bigint): AantjeError =>
     `The catalog returned the integer ${value}, which is larger than the largest exactly representable number (${Number.MAX_SAFE_INTEGER}).`,
   );
 
-/** A catalog file that cannot be read; `code` is the code of the file system (`ENOENT`, `EACCES`). */
+/** A catalog file that cannot be read; `code` is the code of the file system (`ENOENT`, `EACCES`, `EISDIR`). */
 export const unreadableFile = (path: string, code: string | undefined, cause: unknown): AantjeError =>
-  new AantjeError('FILE_NOT_FOUND', `Cannot read "${path}": ${code ?? 'unknown error'}.`, { cause });
+  new AantjeError(
+    'FILE_NOT_FOUND',
+    code === 'EISDIR'
+      ? `"${path}" is a folder. Give the path of the catalog file in it.`
+      : `Cannot read "${path}": ${code ?? 'unknown error'}.`,
+    { cause },
+  );
 
 /** The signal that ends one query (its limit, its caller, the driver's close) and the error that tells which. */
 export function queryLimits(

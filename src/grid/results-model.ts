@@ -21,6 +21,8 @@ export interface Statement {
   readonly error: { readonly message: string; readonly position?: ResultsRange } | undefined;
   /** A query in which nothing writes: the summary of its columns and Aggregate in DuckDB may run it again. */
   readonly readsOnly?: boolean;
+  /** The lower-case names of the functions that the statement calls (see the `start` event); absent when it calls none. */
+  readonly calls?: readonly string[];
 }
 
 export interface ResultsRange {
@@ -178,6 +180,7 @@ export function applyEvent(run: ResultsRunState, event: SqlEvent): ResultsRunSta
         elapsedMs: undefined,
         error: undefined,
         ...(event.readsOnly ? { readsOnly: true } : {}),
+        ...(event.calls ? { calls: event.calls } : {}),
       });
     case 'resultSet':
       return {

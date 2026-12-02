@@ -1,5 +1,5 @@
 import type { IcebergName } from './copy';
-import { dropEmptyTable } from './rest';
+import { dropEmptyTable, dropLostTable } from './rest';
 import { icebergRenewal } from './statements';
 import type { IcebergTarget } from './target';
 
@@ -51,5 +51,27 @@ export function leftoverCleanup(
         true,
       );
     }
+  };
+}
+
+/**
+ * For every catalog: drops a table that the catalog lists but whose metadata is gone (see `dropLostTable`), before the
+ * table is written new, and tells it. True when it dropped one. Never throws.
+ */
+export function lostCleanup(
+  target: IcebergTarget,
+  token: () => string | undefined,
+  told: ((line: string, ok: boolean) => void) | undefined,
+  drop: typeof dropLostTable = dropLostTable,
+): (table: IcebergName) => Promise<boolean> {
+  return async (table) => {
+    const dropped = await drop(target, token(), table).catch(() => false);
+    if (dropped) {
+      told?.(
+        `removed ${table.namespace}.${table.name} from the catalog: it listed the table, but its data was gone`,
+        true,
+      );
+    }
+    return dropped;
   };
 }

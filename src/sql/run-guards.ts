@@ -2,7 +2,6 @@
 // message of the snapshots. They guard against mistakes and record why; what a user may change is decided by the
 // catalog database and the storage. The session asks them through the hooks of `RunOptions`, so a read-only session
 // and a run of the MCP tools never get here.
-import type { ConnectionProfile } from '../connections/profile';
 import { commitAuthorOf } from './commit-message';
 import type { RunOptions, SqlSession } from './session';
 import type { UnfilteredWrite } from './statement-kind';
@@ -64,7 +63,8 @@ interface GuardPorts {
   readonly ui: GuardUi;
   readonly settings: RunSettings;
   readonly session: Pick<SqlSession, 'mode'>;
-  readonly profile: ConnectionProfile;
+  /** The connection of the run: its id keeps the recent commit messages, a PostgreSQL user is their author. */
+  readonly profile: { readonly id: string; readonly kind: string; readonly user?: string };
   readonly messages: CommitMessageStore | undefined;
   /** False for a run that changes no lake whatever its statements say (Run to File): no commit message. */
   readonly commits: boolean;
