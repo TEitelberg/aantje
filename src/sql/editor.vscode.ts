@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import * as vscode from 'vscode';
 import { registerGuarded } from '../command.vscode';
 import type { Register } from '../command.vscode';
+import type { ConnectionEnvironment } from '../connections/environment';
 import type { ConnectionProfile } from '../connections/profile';
 import type { ConnectionStore } from '../connections/store';
 import { userMessageOf } from '../errors';
@@ -15,6 +16,9 @@ import type { CatalogTree } from '../tree/model';
 import { holdsFileExclusively, QueryEditors } from './editor';
 import type { ExplorerPort, ModuleConnectionRef, QueryUi, SessionAttachment } from './editor';
 import { connectStatusContent, queryMenuItems, queryStatusContent } from './editor-status';
+import { effectiveEnvironment } from './document-environment';
+import type { DocumentEnvironments } from './document-environment';
+import { askDocumentEnvironment, decorateDocuments } from './environment.vscode';
 import { activeSqlEditor, documentKey, documentOfKey, editorOf, isSqlDocument } from './glue.vscode';
 import { askParameterValues } from './parameters.vscode';
 import type { QueryHistory } from './history';
@@ -22,6 +26,8 @@ import type { LanguageService } from './language';
 import type { ResultsView } from './results';
 import { runSettingsOf } from './run-guards';
 import { guardUi } from './run-guards.vscode';
+import { registerResultTable } from './result-table.vscode';
+import type { ReadingStatement } from './result-table.vscode';
 import { scriptToRun } from './script';
 import { openEditorSession } from './editor-session';
 import type { SessionAddOn } from './editor-session';
@@ -38,10 +44,13 @@ interface QueryEnv {
   readonly register: Register;
   /** Sets a window context key for `when` clauses. */
   readonly setContext: (key: string, value: boolean) => void;
-  /** The results of the editors, which can be closed and shown again. */
+  /** The environments that documents were given one by one (#511), which win over those of their connections. */
+  readonly documents: DocumentEnvironments;
+  /** The results of the editors, which can be closed and shown again, and the statement of a result set of a menu. */
   readonly results: {
     isCollapsed(key: string): boolean;
     collapse(key: string, collapsed: boolean): void;
+    readingStatement(context: unknown): ReadingStatement | undefined;
   };
 }
 
@@ -78,7 +87,9 @@ export function createQueryUi(): QueryUi {
           description:
             profile.kind === 'module'
               ? profile.module
-              : `${profile.kind}${profile.readOnly ? ' · read-only' : ''}`,
+              : [profile.environment?.label, profile.kind, profile.readOnly ? 'read-only' : undefined]
+                  .filter((part) => part !== undefined)
+                  .join(' · '),
           id: profile.id,
         })),
         {
@@ -127,7 +138,9 @@ const showResults = (results: QueryEnv['results'], shown?: boolean) => (): void 
   results.collapse(key, !(shown ?? results.isCollapsed(key)));
 };
 
-type QueryState = NonNullable<ReturnType<QueryEditors['state']>>;
+type QueryState = NonNullable<ReturnType<QueryEditors['state']>> & {
+  readonly environment?: ConnectionEnvironment;
+};
 
 /**
  * The status bar item of the active editor: the session of a SQL editor with a connection (a click opens its menu),
@@ -178,7 +191,7 @@ async function openFileInQuery(editors: QueryEditors, uri: unknown): Promise<voi
 
 /** Registers the SQL editor commands, status bar item and context keys; decisions live in `editor.ts`. */
 export function registerQueryEditor(env: QueryEnv): vscode.Disposable[] {
-  const { editors, tree, store, logger, register, setContext, results } = env;
+  const { editors, tree, store, logger, register, setContext, results, documents } = env;
   const ui = createQueryUi();
 
   // Completion needs the explorer's catalog; skip it while a writable session holds the file.
@@ -202,7 +215,18 @@ export function registerQueryEditor(env: QueryEnv): vscode.Disposable[] {
     const state = document?.languageId === 'sql' ? editors.state(documentKey(document)) : undefined;
     setContext('aantje.queryEditor', state !== undefined);
     setContext('aantje.queryRunning', state?.running === true);
-    showStatus(statusItem, document, state);
+    showStatus(
+      statusItem,
+      document,
+      state &&
+        document && {
+          ...state,
+          environment: effectiveEnvironment(
+            documents.of(documentKey(document)),
+            store.get(state.connectionId)?.environment,
+          ),
+        },
+    );
   };
 
   const associate = (document: vscode.TextDocument, connectionId: string): Promise<void> =>
@@ -223,9 +247,19 @@ export function registerQueryEditor(env: QueryEnv): vscode.Disposable[] {
         update();
       }),
     ),
+    decorateDocuments(editors, store, documents),
+    documents.onDidChange(update),
+    vscode.workspace.onDidRenameFiles(({ files }) => {
+      for (const { oldUri, newUri } of files) void documents.moved(oldUri.toString(), newUri.toString());
+    }),
+    // The item shows the environment of the connection; a change of it reopens nothing that would update the item.
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration('aantje.connections')) update();
+    }),
     vscode.window.onDidChangeActiveTextEditor(update),
     vscode.workspace.onDidOpenTextDocument(update),
     vscode.workspace.onDidCloseTextDocument((document) => {
+      documents.closed(documentKey(document));
       editors.documentClosed(documentKey(document)).catch((error: unknown) => {
         logger.error('Closing the SQL session of a closed editor failed.', error);
         void vscode.window.showErrorMessage(userMessageOf(error));
@@ -272,6 +306,13 @@ export function registerQueryEditor(env: QueryEnv): vscode.Disposable[] {
       if (document) editors.cancel(documentKey(document));
     }),
 
+    ...registerResultTable({
+      editors,
+      readingStatement: (context) => results.readingStatement(context),
+      open: (text, connectionId) => openForConnection(editors, text, connectionId),
+      logger,
+    }),
+
     register('aantje.toggleResults', showResults(results)),
     register('aantje.hideResults', showResults(results, false)),
     register('aantje.showResults', showResults(results, true)),
@@ -303,6 +344,22 @@ export function registerQueryEditor(env: QueryEnv): vscode.Disposable[] {
       else if (choice?.action === 'toggle') await vscode.commands.executeCommand('aantje.toggleReadOnly');
       else if (choice?.action === 'cancel') editors.cancel(key);
       else if (choice?.action === 'close') await editors.closeSessionOf(key);
+      else if (choice?.action === 'environment')
+        await vscode.commands.executeCommand('aantje.setDocumentEnvironment');
+    }),
+
+    // The environment of the active SQL document alone (#511), with or without a connection.
+    register('aantje.setDocumentEnvironment', async () => {
+      const document = activeSqlEditor()?.document;
+      if (!document) {
+        ui.info('Open a SQL document first.');
+        return;
+      }
+      const key = documentKey(document);
+      const id = editors.connectionOf(key);
+      const profile = id === undefined ? undefined : store.get(id);
+      const answer = await askDocumentEnvironment('Set Environment of Document', documents.of(key), profile);
+      if (answer) await documents.set(key, answer.environment);
     }),
   ];
 }

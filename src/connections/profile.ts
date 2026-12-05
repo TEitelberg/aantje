@@ -1,5 +1,8 @@
 import { AantjeError, isAantjeError } from '../errors';
 import { isObject } from '../guards';
+import { environmentEntry, parseEnvironment } from './environment';
+import type { ConnectionEnvironment } from './environment';
+import { folderEntry, parseFolder } from './folder';
 import { isRdsHost } from './rds-ca';
 import {
   parseStorage,
@@ -20,6 +23,10 @@ interface ProfileBase {
   readonly name: string;
   /** The SQL editor opens read-only sessions; the explorer is always read-only. */
   readonly readOnly?: boolean;
+  /** A label and a colour that mark the connection (#511); only a marking, it changes no behaviour. */
+  readonly environment?: ConnectionEnvironment;
+  /** The folder of the explorer that holds the connection, nested by `/` (#511); absent at the top level. */
+  readonly folder?: string;
 }
 
 export interface PostgresProfile extends ProfileBase {
@@ -192,9 +199,12 @@ export function boundPassword(raw: string, profile: ConnectionProfile): string |
   }
 }
 
-/** What opens the catalog of a connection: everything but the name, so a rename keeps it and an edited path changes it. */
+/**
+ * What opens the catalog of a connection: everything but the name, the marking (the environment) and the folder, so a
+ * rename or a move keeps it and an edited path changes it.
+ */
 export function openingSignature(profile: ConnectionProfile): string {
-  return JSON.stringify({ ...profile, name: '' });
+  return JSON.stringify({ ...profile, name: '', environment: undefined, folder: undefined });
 }
 
 export const DEFAULT_PORT = 5432;
@@ -323,6 +333,7 @@ export function isNameTaken(
 export function toSettingEntry(profile: ConnectionProfile): Record<string, unknown> {
   const { id, name, kind } = profile;
   const readOnly = profile.readOnly === undefined ? {} : { readOnly: profile.readOnly };
+  const marks = { ...folderEntry(profile.folder), ...environmentEntry(profile.environment) };
   if (profile.kind === 'quack') {
     return {
       id,
@@ -332,12 +343,13 @@ export function toSettingEntry(profile: ConnectionProfile): Record<string, unkno
       port: profile.port,
       ssl: profile.ssl,
       ...(profile.fingerprint === undefined ? {} : { fingerprint: profile.fingerprint }),
+      ...marks,
     };
   }
   const storage = profile.storage === undefined ? {} : { storage: storageSettingEntry(profile.storage) };
   const fileRoots = profile.fileRoots === undefined ? {} : { fileRoots: [...profile.fileRoots] };
   if (profile.kind !== 'postgres') {
-    return { id, name, kind, path: profile.path, ...storage, ...fileRoots, ...readOnly };
+    return { id, name, kind, path: profile.path, ...storage, ...fileRoots, ...readOnly, ...marks };
   }
   return {
     id,
@@ -357,6 +369,7 @@ export function toSettingEntry(profile: ConnectionProfile): Record<string, unkno
     ...fileRoots,
     ssl: profile.ssl ?? false,
     ...readOnly,
+    ...marks,
   };
 }
 
@@ -463,9 +476,12 @@ function parseEntry(
     );
   }
   const readOnly = entry.readOnly === undefined ? {} : { readOnly: parseReadOnly(entry.readOnly) };
+  const marks = { ...parseFolder(entry.folder), ...parseEnvironment(entry.environment) };
   // Derived last: an entry rejected above must not use up a slug.
   const id = explicitId ?? derivedId(name, ids, accepted);
-  return details.kind === 'quack' ? { id, name, ...details } : { id, name, ...details, ...readOnly };
+  return details.kind === 'quack'
+    ? { id, name, ...details, ...marks }
+    : { id, name, ...details, ...readOnly, ...marks };
 }
 
 function parseDetails(entry: Record<string, unknown>): Details {

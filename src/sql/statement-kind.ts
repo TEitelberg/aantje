@@ -289,20 +289,86 @@ export function isSerialized(keyword: string): boolean {
   return SERIALIZED.has(keyword);
 }
 
-/** An UPDATE or DELETE that hits every row of its table, and the table as the statement names it. */
-export interface UnfilteredWrite {
-  readonly keyword: 'UPDATE' | 'DELETE';
+/**
+ * A statement that hits every row of a table or drops an object, and the object as the statement names it: an UPDATE
+ * or DELETE without WHERE, a TRUNCATE (`RowsWrite`), or a DROP of a table, view, macro or schema (`DropWrite`).
+ */
+export type UnfilteredWrite = RowsWrite | DropWrite;
+
+/** An UPDATE or DELETE without WHERE, or a TRUNCATE: every row of the table goes or changes. */
+export interface RowsWrite {
+  readonly keyword: 'UPDATE' | 'DELETE' | 'TRUNCATE';
   readonly target: string;
+  /** The parts of the name without their quotes, for the lookup in the catalog. */
+  readonly parts: readonly string[];
+}
+
+/** The kind of object after DROP, as DuckDB's grammar writes it; `FUNCTION` drops a macro too. */
+export type DroppedKind = 'TABLE' | 'VIEW' | 'MACRO' | 'MACRO TABLE' | 'FUNCTION' | 'SCHEMA';
+
+/** A DROP of a table, view, macro or schema. */
+export interface DropWrite {
+  readonly keyword: 'DROP';
+  readonly object: DroppedKind;
+  readonly target: string;
+  /** The parts of the name without their quotes, for the lookup in the catalog. */
+  readonly parts: readonly string[];
+  readonly ifExists: boolean;
 }
 
 // The keywords that start the statement of a WITH: the first of them outside parentheses is it.
 const STATEMENT_WORDS = new Set(['SELECT', 'FROM', 'VALUES', 'TABLE', 'INSERT', 'UPDATE', 'DELETE', 'MERGE']);
+// The kinds after DROP that the question covers; `MACRO TABLE` is MACRO followed by TABLE.
+const DROPPED = new Set(['TABLE', 'VIEW', 'MACRO', 'FUNCTION', 'SCHEMA']);
 
 /**
- * The UPDATE or DELETE (also after a WITH) that has no WHERE outside parentheses, or one that is always true
- * (`WHERE true`, `WHERE 1 = 1`); undefined for any other statement. Judged by the tokens, as `statementKind` is.
+ * The statement that hits every row of a table or drops an object (see `UnfilteredWrite`), judged by the tokens as
+ * `statementKind` is; undefined for any other statement. An UPDATE or DELETE (also after a WITH) counts when it has no
+ * WHERE outside parentheses, or one that is always true (`WHERE true`, `WHERE 1 = 1`).
  */
-export function unfilteredWrite(tokens: readonly KindToken[]): UnfilteredWrite | undefined {
+export function unfilteredWrite(all: readonly KindToken[]): UnfilteredWrite | undefined {
+  // A comment between the words, as in `DROP /* old */ TABLE t`, is no word of the statement.
+  const tokens = all.filter((token) => token.type !== 'COMMENT');
+  const first = keywordOf(tokens[0]);
+  if (first === 'TRUNCATE') {
+    const name = nameAt(tokens, keywordOf(tokens[1]) === 'TABLE' ? 2 : 1);
+    return name && { keyword: 'TRUNCATE', ...name };
+  }
+  return first === 'DROP' ? droppedObject(tokens) : rowsWithoutWhere(tokens);
+}
+
+// DROP <kind> [IF EXISTS] <name>, for the kinds of `DROPPED`.
+function droppedObject(tokens: readonly KindToken[]): DropWrite | undefined {
+  const kind = keywordOf(tokens[1]) ?? '';
+  if (!DROPPED.has(kind)) return undefined;
+  const table = kind === 'MACRO' && keywordOf(tokens[2]) === 'TABLE';
+  let at = table ? 3 : 2;
+  const ifExists = keywordOf(tokens[at]) === 'IF' && keywordOf(tokens[at + 1]) === 'EXISTS';
+  if (ifExists) at += 2;
+  const name = nameAt(tokens, at);
+  const object = (table ? 'MACRO TABLE' : kind) as DroppedKind;
+  return name && { keyword: 'DROP', object, ...name, ifExists };
+}
+
+// The name that starts at `index`: words joined by dots, as written and in parts without their quotes.
+function nameAt(
+  tokens: readonly KindToken[],
+  index: number,
+): { readonly target: string; readonly parts: string[] } | undefined {
+  const written: string[] = [];
+  const parts: string[] = [];
+  for (let at = index, part = tokens[at]; part && isWord(part); at += 2, part = tokens[at]) {
+    written.push(part.word);
+    parts.push(unquote(part.word));
+    const next = tokens[at + 1];
+    if (!next || !isDot(next)) break;
+    written.push(next.word);
+  }
+  return parts.length === 0 ? undefined : { target: written.join(''), parts };
+}
+
+// The UPDATE or DELETE without a WHERE that filters.
+function rowsWithoutWhere(tokens: readonly KindToken[]): RowsWrite | undefined {
   let depth = 0;
   const outside = tokens.map((token) => {
     if (isOpen(token)) depth++;
@@ -317,20 +383,13 @@ export function unfilteredWrite(tokens: readonly KindToken[]): UnfilteredWrite |
   let name = at + 1;
   if (keyword === 'DELETE' && keywordOf(tokens[name++]) !== 'FROM') return undefined;
   if (keyword === 'UPDATE' && keywordOf(tokens[name]) === 'ONLY') name++;
-  // The name as written: words joined by dots.
-  const target: string[] = [];
-  for (let part = tokens[name]; part && isWord(part); part = tokens[(name += 2)]) {
-    target.push(part.word);
-    const next = tokens[name + 1];
-    if (!next || !isDot(next)) break;
-    target.push(next.word);
-  }
-  if (target.length === 0) return undefined;
+  const found = nameAt(tokens, name);
+  if (found === undefined) return undefined;
   const where = tokens.findIndex(
     (token, index) => index > at && outside[index] && keywordOf(token) === 'WHERE',
   );
   if (where >= 0 && !alwaysTrue(conditionOf(tokens.slice(where + 1)))) return undefined;
-  return { keyword, target: target.join('') };
+  return { keyword, ...found };
 }
 
 // The condition of a WHERE: up to RETURNING, without parentheses around all of it.

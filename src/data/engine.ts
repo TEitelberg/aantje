@@ -17,12 +17,16 @@ import {
 import { rowKindOf, summariseChanges, summaryLine } from './changes';
 import type { ChangesSummary } from './changes';
 import { loadEngine } from '../duckdb/engine';
-import { dataError, MISSING_LOCAL_FILE, MISSING_OBJECT, secretsOf } from './errors';
+import { extensionFailure, scrubbed } from '../duckdb/messages';
+import { dataError, fileError, MISSING_LOCAL_FILE, MISSING_OBJECT, secretsOf } from './errors';
 import type { CatalogFacts } from './errors';
+import { fileRelation, readerExtensions } from './file-read';
+import type { FileRef } from './file-read';
 import { gridColumns, toGridValue, typeOf } from './grid-values';
 import { maskSecrets } from '../secrets';
+import { withoutInvisible } from '../markdown';
 import { withOpenLake } from './open-lake';
-import { CHANGE_COLUMNS, PREVIEW_LIMIT } from './types';
+import { CHANGE_COLUMNS, FILE_PREVIEW_LIMIT, PREVIEW_LIMIT } from './types';
 import { guardRelation } from './guard';
 import type { GuardOptions } from './guard';
 import type { DataAccess, GridData, RelationColumn, TableRef } from './types';
@@ -44,6 +48,59 @@ export function previewTable(access: DataAccess, table: TableRef, signal?: Abort
       truncated: all.length > PREVIEW_LIMIT,
       elapsedMs: Math.round(performance.now() - started),
     };
+  });
+}
+
+/**
+ * Reads the first `FILE_PREVIEW_LIMIT` rows of a file of the Files folder with the reader of its kind (Preview File), and
+ * one more to tell whether the file has more.
+ */
+export function previewFile(access: DataAccess, file: FileRef, signal?: AbortSignal): Promise<GridData> {
+  return withFile(access, file, signal, async (connection, relation) => {
+    const started = performance.now();
+    const reader = await connection.runAndReadAll(
+      `SELECT * FROM ${relation} LIMIT ${FILE_PREVIEW_LIMIT + 1}`,
+    );
+    const all = reader.getRowsJson().map((row) => row.map(toGridValue));
+    return {
+      // The grid saves a file under the name of its table; a file has no schema.
+      table: { schema: '', table: file.name },
+      columns: gridColumns(reader),
+      rows: all.slice(0, FILE_PREVIEW_LIMIT),
+      limit: FILE_PREVIEW_LIMIT,
+      truncated: all.length > FILE_PREVIEW_LIMIT,
+      elapsedMs: Math.round(performance.now() - started),
+    };
+  });
+}
+
+/**
+ * Runs `use` on the file in a private in-memory DuckDB with the lake attached read-only at its newest snapshot and
+ * signed in with the storage of the connection, as Inspect Parquet File reads its footer. `relation` is the reader of
+ * the file's kind on its path. `access.timeoutMs` covers the attach only, so the read runs until it ends or `signal`
+ * fires.
+ */
+export async function withFile<T>(
+  access: DataAccess,
+  file: FileRef,
+  signal: AbortSignal | undefined,
+  use: (connection: Duckdb.DuckDBConnection, relation: string) => Promise<T>,
+): Promise<T> {
+  const newest = { ...access, snapshot: undefined };
+  return withOpenLake({
+    engine: await loadEngine(),
+    access: newest,
+    signal,
+    setup: setupStatements(newest, undefined, undefined, {
+      extensions: readerExtensions(file.kind),
+      attach: [],
+    }),
+    limitSetupOnly: true,
+    cancelledText: `Reading "${withoutInvisible(file.name)}" was cancelled.`,
+    activity: `Reading "${withoutInvisible(file.name)}"`,
+    use: ({ connection }) => use(connection, fileRelation(file)),
+    fail: (cause, phase) =>
+      Promise.resolve(cause instanceof AantjeError ? cause : fileError(cause, phase, access, file.name)),
   });
 }
 
@@ -161,19 +218,29 @@ export function checkRelation(access: DataAccess, table: TableRef, signal?: Abor
   return withLake(access, table, signal, () => Promise.resolve());
 }
 
+/** Further extensions that an engine installs and loads while it sets up, and what needs them, for the message. */
+export interface ExtraExtensions {
+  readonly statements: readonly string[];
+  /** E.g. "A DuckDB extension that Export to Excel needs", followed by "could not be installed or loaded". */
+  readonly subject: string;
+}
+
 /**
  * Runs `use` on all rows of a table or view at the snapshot of `access`, after the checks of a read and in the same
  * transaction: for work on the whole relation, such as Export, which writes it to a file. `relation` is its quoted name
- * in the engine. `access.timeoutMs` covers the attach only, so the work runs until it ends or `signal` fires.
+ * in the engine. `access.timeoutMs` covers the attach only, so the work runs until it ends or `signal` fires. `extra`
+ * loads further extensions with those of the lake, before the attach (the Excel writer of Export).
  */
 export function withWholeRelation<T>(
   access: DataAccess,
   table: TableRef,
   signal: AbortSignal | undefined,
   use: (connection: Duckdb.DuckDBConnection, relation: string) => Promise<T>,
+  extra?: ExtraExtensions,
 ): Promise<T> {
   return withLake(access, table, signal, (connection) => use(connection, relationName(table)), {
     limitSetupOnly: true,
+    ...(extra ? { extra } : {}),
   });
 }
 
@@ -182,14 +249,20 @@ async function withLake<T>(
   table: TableRef,
   signal: AbortSignal | undefined,
   query: (connection: Duckdb.DuckDBConnection) => Promise<T>,
-  options: Pick<GuardOptions, 'range'> & { readonly limitSetupOnly?: boolean } = {},
+  options: Pick<GuardOptions, 'range'> & {
+    readonly limitSetupOnly?: boolean;
+    readonly extra?: ExtraExtensions;
+  } = {},
 ): Promise<T> {
   const subject = `"${table.schema}.${table.table}"`;
+  const { extra } = options;
   return withOpenLake({
     engine: await loadEngine(),
     access,
     signal,
-    setup: setupStatements(access),
+    setup: extra
+      ? setupStatements(access, undefined, undefined, { extensions: extra.statements, attach: [] })
+      : setupStatements(access),
     limitSetupOnly: options.limitSetupOnly ?? false,
     cancelledText: `Reading ${subject} was cancelled.`,
     activity: `Reading ${subject}`,
@@ -214,6 +287,10 @@ async function withLake<T>(
     fail: async (cause, phase, connection) => {
       if (cause instanceof AantjeError) {
         return cause;
+      }
+      if (phase === 'extension' && extra) {
+        // An extension of the lake or the further one: the line of the engine names it.
+        return extensionFailure(extra.subject, scrubbed(cause, secretsOf(access)).line);
       }
       // A gone file reads differently at an older snapshot, so ask for the newest.
       const facts =

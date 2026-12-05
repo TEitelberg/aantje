@@ -5,7 +5,10 @@ import type { McpCatalogEnv } from '../mcp/tools';
 // registers tools of its own, and adds a short section to the notes that the server sends with `initialize`.
 // The rules of the core hold for a tool of a module: it runs statements that aantje builds and that only read, under the
 // time limit and with at most `aantje.mcp.maxRows` rows, in a session with the add-ons of the place `mcp`, and every call
-// goes through `answer`, which logs it. The module gets what the tools of the core use in `env`.
+// goes through `answer`, which logs it. A call that gives `answer` its arguments (`args`) and names a lake that the explorer
+// has connected is recorded in the MCP Query History of that connection, with the statement only when that is SQL of the
+// client; a `ToolError` says in its `outcome` whether aantje refused the call. The module gets what the tools of the core
+// use in `env`, the client of the session among it.
 
 /** What the optional modules give the MCP server. */
 export interface OptionalMcp {

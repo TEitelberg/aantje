@@ -25,9 +25,10 @@ import type { ResultsRunState, ResultsRunSummary } from './results-model';
 
 /**
  * What was copied: a cell, a row, all rows of a grid, the rows as Markdown, the statistics of the columns as Markdown,
- * or the whole text of a profile or plan.
+ * the whole text of a profile or plan, or a range of marked cells, tab separated or as Markdown.
  */
-export type CopyScope = 'cell' | 'row' | 'all' | 'markdown' | 'statistics' | 'text';
+export type CopyScope =
+  'cell' | 'row' | 'all' | 'markdown' | 'statistics' | 'text' | 'range' | 'rangeMarkdown';
 
 /** What a command of the context menu of a grid copies; the page knows the selected cell, the sort and the filters. */
 export type MenuCopy = Exclude<CopyScope, 'text'>;
@@ -39,10 +40,18 @@ export type SaveFormat = 'csv' | 'json' | 'markdown' | 'png';
 
 export const SAVE_FORMATS: readonly SaveFormat[] = ['csv', 'json', 'markdown', 'png'];
 
-/** The formats of Export as File, which saves the rows shown. */
-export type RowsFormat = Exclude<SaveFormat, 'png'>;
+/** The formats of Export as File, which saves the rows shown: the page writes the text of the first three. */
+export type RowsFormat = Exclude<SaveFormat, 'png'> | FileRowsFormat;
 
-export const ROWS_FORMATS: readonly RowsFormat[] = ['csv', 'json', 'markdown'];
+/** The formats of Export as File that the extension writes from its own copy of the rows: Excel and HTML (#504). */
+export type FileRowsFormat = 'xlsx' | 'html';
+
+export const FILE_ROWS_FORMATS: readonly FileRowsFormat[] = ['xlsx', 'html'];
+
+export const ROWS_FORMATS: readonly RowsFormat[] = ['csv', 'json', 'markdown', ...FILE_ROWS_FORMATS];
+
+/** Most rows that a page names for an Excel or HTML file: more than any result keeps (`MAX_RESULT_CELLS`). */
+export const MAX_EXPORT_ROWS = 2_000_000;
 
 export type WebviewMessage =
   | { readonly type: 'ready' }
@@ -72,7 +81,17 @@ export type WebviewMessage =
   /** The statistics of the columns were shown or hidden; the extension remembers it for the next grid. */
   | { readonly type: 'statistics'; readonly shown: boolean }
   /** Export as File of a grid (`set`, as for `summarize`): the extension asks for the format, the page sends the rows. */
-  | { readonly type: 'chooseExport'; readonly set?: number };
+  | { readonly type: 'chooseExport'; readonly set?: number }
+  /**
+   * Export as File as Excel or HTML: the rows shown, as their places in the rows of the grid, in the order shown; the
+   * extension writes them from its own copy (`set`, as for `summarize`).
+   */
+  | {
+      readonly type: 'exportRows';
+      readonly format: FileRowsFormat;
+      readonly rows: readonly number[];
+      readonly set?: number;
+    };
 
 /** The chart of a result that the extension keeps for an editor: the choice, and whether its tab was chosen last. */
 export interface ChartMemory {
@@ -156,7 +175,12 @@ export type ExtensionMessage =
   | ResultsMessage
   | ResultsUpdate;
 
-const COPY_SCOPES: readonly unknown[] = [...MENU_COPIES, 'text'] satisfies CopyScope[];
+const COPY_SCOPES: readonly unknown[] = [
+  ...MENU_COPIES,
+  'text',
+  'range',
+  'rangeMarkdown',
+] satisfies CopyScope[];
 
 /** The bytes of a picture in base64: nothing else may come out of the page for a PNG file. */
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -275,6 +299,16 @@ const PAGE_MESSAGES: Readonly<Record<WebviewMessage['type'], (value: Record<stri
   cancelCompute: always,
   summarize: ofSet,
   chooseExport: ofSet,
+  exportRows: (value) => {
+    const rows = own(value, 'rows');
+    return (
+      ofSet(value) &&
+      FILE_ROWS_FORMATS.includes(own(value, 'format') as FileRowsFormat) &&
+      Array.isArray(rows) &&
+      rows.length <= MAX_EXPORT_ROWS &&
+      rows.every(isCount)
+    );
+  },
   statistics: (value) => isBoolean(own(value, 'shown')),
 };
 
@@ -424,13 +458,14 @@ const isAggregateState: Test = (value) => {
 };
 
 const isBin = isShape({ upper: isString, count: isFiniteNumber });
+const isValueCount = isShape({ value: isString, count: isFiniteNumber, cut: isOptional(isBoolean) });
 const isPair = (value: unknown): boolean =>
   Array.isArray(value) && value.length === 2 && value.every((item) => isFiniteNumber(item));
 
 const isColumnStats = isShape({
   name: isString,
   type: isString,
-  role: isOneOf('number', 'time', 'text', 'boolean', 'other'),
+  role: isOneOf('number', 'time', 'text', 'boolean', 'list', 'other'),
   nulls: isFiniteNumber,
   min: isOptional(isString),
   max: isOptional(isString),
@@ -439,11 +474,15 @@ const isColumnStats = isShape({
   estimated: isOptional(isBoolean),
   histogram: isOptional(isArrayOf(isBin)),
   truth: isOptional(isPair),
+  picture: isOptional(isOneOf('histogram', 'bars', 'shares', 'distinct', 'empty')),
+  values: isOptional(isArrayOf(isValueCount)),
+  other: isOptional(isFiniteNumber),
 });
 
 const isCover: Test = (value) => {
   switch (isObject(value) ? own(value, 'kind') : undefined) {
     case 'result':
+    case 'file':
       return isShape({ rows: isCount, sample: isOptional(isCount) })(value);
     case 'table':
       return isShape({ rows: isCount, snapshot: isOptional(isCount), sample: isOptional(isCount) })(value);

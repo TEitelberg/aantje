@@ -5,6 +5,8 @@
 | File                 | Job                                                                                             |
 | -------------------- | ----------------------------------------------------------------------------------------------- |
 | `profile.ts`         | Profile types, tolerant parsing of the setting, ids, input validators                           |
+| `environment.ts`     | The environment of a connection: parsing, the wizard questions, the badge and the status text   |
+| `folder.ts`          | The folder of a connection in the explorer: parsing, the known folders, Move to Folder          |
 | `store.ts`           | `ConnectionStore`: profiles in the setting, passwords in the secret storage                     |
 | `remembered-ids.ts`  | `IdMemory`: the ids that entries without `id` were given, in the state of the extension         |
 | `connect.ts`         | `openWithPassword`: opens a catalog, asks for the password only if needed; `testConnection`     |
@@ -48,6 +50,10 @@ A profile without `storage` keeps working as before: it uses the machine setting
 
 `postgres`, `sqlite` and `duckdb` profiles can carry `readOnly`: the SQL editor then opens its sessions on this connection read-only ([SQL editor](sql-editor.md)). Absent means writable. The explorer reads the catalog read-only anyway; it shows a padlock in the bottom right corner of the icon of a read-only connection ([Explorer tree](tree.md#connection-lifecycle)). A `quack` profile with `readOnly` is refused: the switch exists to avoid the lock of a DuckDB file, a Quack server has none, and what the token may do is the server's decision.
 
+**Environment.** Every profile can carry `environment`, a label and an optional colour (`{ "label": "prod", "color": "charts.red" }`), so that you see at once against which lake an editor runs. The colour is one of the chart colours of the theme (`charts.red`, `charts.orange`, `charts.yellow`, `charts.green`, `charts.blue`, `charts.purple`), so it fits light, dark and high contrast themes. The label follows the name of the connection in the explorer (its description) and in the status bar items of the explorer and of a SQL editor; the colour is on the label of the connection in the explorer and on the tabs of the SQL documents bound to it, whose badge is the first two letters or digits of the label ([Explorer tree](tree.md#descriptions-and-tooltips), [SQL editor](sql-editor.md#documents-and-connections)). An environment is only a marking: it changes no behaviour, and `prod` asks for no extra confirmation. It is not part of what opens the catalog (`openingSignature` leaves it out), so a change of it closes no SQL session, and a change in the setting reopens no connection. What a connection may do is the decision of its server. **Set Environment...** on the connection sets or changes it without the other questions of Edit Connection ([Set Environment](#set-environment)). A single SQL document can have an environment of its own, with or without a connection, which wins over that of its connection: **Set Environment of Document...** ([SQL editor](sql-editor.md#documents-and-connections)).
+
+**Folder.** Every profile can carry `folder`, a path of folders of the explorer nested by `/` (`"Customers/Contoso"`), for finding a connection among many. The explorer shows the folders above their connections, sorted by name, and a connection without one at the top level ([Explorer tree](tree.md#structure)). The parts are kept without surrounding blanks, empty parts are dropped (`" Customers / /Contoso/ "` is `Customers/Contoso`), and a blank folder is none. A folder exists while a connection is in it or below it. **Move to Folder...** on a connection sets it ([below](#move-to-folder)). Like the environment it is not part of what opens the catalog: a move reopens nothing and closes no SQL session.
+
 A profile never contains a password. The password of a `postgres` profile lives in the secret storage under `aantje.connection.<id>.password`, and the token of a `quack` profile under the same key. The sign-in values of a storage (keys, session token, connection string, account key, SAS token, client secret) live under `aantje.connection.<id>.storage`, in one entry. SQLite and DuckDB profiles have no password.
 
 The stored secret carries the server it was given for (host, port, database and user; host and port for a Quack token). `store.password(profile)` returns the password only when that target matches, so a password is never sent to a server it was not given for: after the host is edited, or after a new entry reuses an old id, the user is asked again and the orphaned secret is removed on the next `update` or `remove`.
@@ -80,6 +86,10 @@ The storage entry is bound the same way, to the service it was entered for: the 
     "user": "reader",
     "metadataSchema": "ducklake_meta",
     "ssl": true,
+    // A marking only: the label and the colour show on the connection and on its SQL editors.
+    "environment": { "label": "prod", "color": "charts.red" },
+    // The explorer shows it in the folder Customers, below it in Contoso.
+    "folder": "Customers/Contoso",
   },
   { "name": "Local SQLite", "kind": "sqlite", "path": "D:\\data\\ducklake.sqlite" },
   { "name": "Local DuckDB", "kind": "duckdb", "path": "/data/ducklake.duckdb", "readOnly": true },
@@ -118,6 +128,8 @@ The storage entry is bound the same way, to the service it was entered for: the 
 - `quack`: `host` is required and must not be `quack`; `port` and `ssl` as for `postgres`; `fingerprint` must be a SHA-256 fingerprint and needs `"ssl": true`; `readOnly` is refused.
 - `storage` (`postgres`, `sqlite`, `duckdb`): an object with a known `kind` and `signIn`; `s3` needs exactly one of `endpoint` and `accountId`; `azure` needs `account`; a service principal needs `tenant` and `clientId`; a field that its kind does not have, or that belongs to another sign-in, is refused by name. `storage` with `kind: "quack"` or together with `azureAccount` is refused.
 - `fileRoots` (`postgres`, `sqlite`, `duckdb`): a list of paths that are not empty and hold no control character; an empty list means the default root. Refused for `quack`.
+- `folder` (every kind): a text without control or invisible characters; blanks around its parts and empty parts are dropped.
+- `environment` (every kind): an object with `label`, a text that is not empty and holds no control or invisible character, and optionally `color`, one of the six chart colours above. Another colour, such as `#ff0000`, is refused.
 - Unknown properties of the entry are ignored; text values are trimmed.
 - An entry that breaks a rule is skipped and reported as `aantje.connections[<index>]: <reason>` (the first reason per entry). The other entries are not affected.
 - A value that is not an array is one problem, and nothing is written over it.
@@ -171,12 +183,13 @@ The flows take a `WizardUi` and `WizardDeps` (`store`, `testConnection`, `certif
 ### Add
 
 1. Pick the kind: PostgreSQL, SQLite, DuckDB or DuckDB + Quack.
-2. Name, then for PostgreSQL host, port (prefilled 5432), database, the sign-in (Password or Microsoft Entra ID, [below](#signing-in-with-microsoft-entra-id)), user, the TLS choice and the password (masked, may stay empty; not with Entra); for SQLite and DuckDB the path of the file (not of a folder; a leading `~` is the home folder); for DuckDB + Quack host, port (prefilled 9494), the TLS choice, the certificate (only with TLS) and the token (masked, required). The last question for PostgreSQL, SQLite and DuckDB is the read-only choice; Quack has none. Steps are numbered, for example `Add Connection (1/9)` for PostgreSQL with a password and `(1/3)` for the file kinds; the total follows the answers that decide which questions come.
+2. Name, then for PostgreSQL host, port (prefilled 5432), database, the sign-in (Password or Microsoft Entra ID, [below](#signing-in-with-microsoft-entra-id)), user, the TLS choice and the password (masked, may stay empty; not with Entra); for SQLite and DuckDB the path of the file (not of a folder; a leading `~` is the home folder); for DuckDB + Quack host, port (prefilled 9494), the TLS choice, the certificate (only with TLS) and the token (masked, required). The last catalog question for PostgreSQL, SQLite and DuckDB is the read-only choice; Quack has none. Steps are numbered, for example `Add Connection (1/11)` for PostgreSQL with a password and `(1/5)` for the file kinds; the total follows the answers that decide which questions come.
 3. For PostgreSQL, SQLite and DuckDB the wizard continues with the storage of the data files ([Storage](#storage)).
-4. For SQLite and DuckDB, when the file does not exist, a pick offers to create a new DuckLake there (or to edit the settings, or to cancel). On "create" the wizard asks where the data files go (prefilled with a folder next to the file, `<path without extension>.files/`; empty when the connection has a storage of its own, then a path on that storage is needed). The folder of the file is made if needed, the lake is created through a writable attach with that data path, and the test follows. A failure is shown and the wizard goes back to the questions. aantje creates nothing else on its own: an existing file is never touched, and the explorer and the SQL editor still never create a lake.
-5. `testConnection` opens the catalog and reads its info, then checks the storage, inside a progress notification ([Test](#test)).
-6. On success the profile, the password and the storage sign-in values are saved and the DuckLake spec version and latest snapshot are reported.
-7. On failure the user message is shown (never the text of an unexpected error) and a pick offers: save anyway, edit the answers (all questions again, prefilled), or cancel.
+4. The last question of every kind is the environment: a pick of **None** (preselected), `dev`, `test`, `staging`, `prod` or **Other...**, which asks for a name of your own, then, unless it is None, a pick of the colour: **None** (the label only) or one of the six chart colours. It changes nothing of what the questions before set up.
+5. For SQLite and DuckDB, when the file does not exist, a pick offers to create a new DuckLake there (or to edit the settings, or to cancel). On "create" the wizard asks where the data files go (prefilled with a folder next to the file, `<path without extension>.files/`; empty when the connection has a storage of its own, then a path on that storage is needed). The folder of the file is made if needed, the lake is created through a writable attach with that data path, and the test follows. A failure is shown and the wizard goes back to the questions. aantje creates nothing else on its own: an existing file is never touched, and the explorer and the SQL editor still never create a lake.
+6. `testConnection` opens the catalog and reads its info, then checks the storage, inside a progress notification ([Test](#test)).
+7. On success the profile, the password and the storage sign-in values are saved and the DuckLake spec version and latest snapshot are reported.
+8. On failure the user message is shown (never the text of an unexpected error) and a pick offers: save anyway, edit the answers (all questions again, prefilled), or cancel.
 
 Every text input except the password is validated, so an invalid value cannot be confirmed.
 
@@ -233,7 +246,15 @@ Edit Connection asks the same; switching to AWS IAM deletes the stored password.
 
 ### Edit
 
-The same questions, prefilled. TLS and read-only list the current value first. The password or token is never prefilled: empty keeps the stored one, and the test uses it. If the host, port, database or user was changed, the stored password belongs to the previous server and is not reused: the prompt says so, and an empty field tests without a password. For Quack the certificate is read again: an unchanged one is kept without a question, a changed one is shown with the note that it is not the pinned one. Kind and id never change; `metadataSchema` is carried over, and the sign-in, tenant and storage are asked again, prefilled. The last question of a PostgreSQL, SQLite or DuckDB connection is the one for the roots of the Files folder (`fileRoots`), prefilled with the current roots separated by semicolons; empty means the default root. Add Connection does not ask it: a new connection starts with the default root. On a profile with the legacy `azureAccount` the entry stays untouched unless the storage is changed; then `storage` is written and `azureAccount` removed. The own name is accepted, another connection's name is not. The wizard does not use the password retry. After saving, Edit Connection refreshes the connection explicitly (a new password does not change the setting), and the setting listener leaves it alone while the flow runs, so it opens once.
+The same questions, prefilled. TLS and read-only list the current value first. The password or token is never prefilled: empty keeps the stored one, and the test uses it. If the host, port, database or user was changed, the stored password belongs to the previous server and is not reused: the prompt says so, and an empty field tests without a password. For Quack the certificate is read again: an unchanged one is kept without a question, a changed one is shown with the note that it is not the pinned one. Kind and id never change; `metadataSchema` is carried over, and the sign-in, tenant and storage are asked again, prefilled. The last question of a PostgreSQL, SQLite or DuckDB connection is the one for the roots of the Files folder (`fileRoots`), prefilled with the current roots separated by semicolons; empty means the default root. Add Connection does not ask it: a new connection starts with the default root. The environment comes last, with the current label and colour first, so that Enter keeps them; **None** removes it. On a profile with the legacy `azureAccount` the entry stays untouched unless the storage is changed; then `storage` is written and `azureAccount` removed. The own name is accepted, another connection's name is not. The wizard does not use the password retry. After saving, Edit Connection refreshes the connection explicitly (a new password does not change the setting), and the setting listener leaves it alone while the flow runs, so it opens once.
+
+### Set Environment
+
+**Set Environment...** (`aantje.setConnectionEnvironment`, on the connection node, in every state, connected or not) sets the environment of the connection on its own, without the other questions of Edit Connection: the label (**None**, `dev`, `test`, `staging`, `prod`, the current one or **Other...** for a name of your own), then its colour, each with the current choice first so that Enter keeps it. It rewrites only the entry of the connection, as Move to Folder does; **None** removes the environment. An environment is a marking only, so nothing reopens. A single SQL document can have an environment of its own: **Set Environment of Document...** ([SQL editor](sql-editor.md#documents-and-connections)).
+
+### Move to Folder
+
+**Move to Folder...** (`aantje.moveToFolder`, on the connection node) offers **New Folder...**, which asks for a path nested by `/` (prefilled with the current folder and a `/`), every folder that a connection is in, with the folders above them, in the order of the explorer, and **No Folder**, the top level; the current place says so. It rewrites only the entry of the connection, as Edit Connection does, but from the entry as the setting has it, so that a path with a leading `~` stays as written; an unchanged entry is not written. The explorer follows the setting. Edit Connection keeps the folder, it does not ask for it.
 
 ### Remove
 
@@ -247,6 +268,8 @@ An administrator can ship connections without passwords by putting `aantje.conne
 2. No secret exists, so the first connect fails with `AUTH_FAILED` and the user is asked for the password.
 3. After the second attempt worked, only the password is stored. The setting is not written and the entry stays as the administrator wrote it.
 4. From then on the user is asked again only if the server refuses the password or the connection is pointed at another server.
+
+A provisioned entry can carry `environment` and `folder`, so that every user sees which lake is production and finds the lakes of one customer together; the user can change them with Edit Connection and Move to Folder like any other field (the change is written to the user settings, see the last of the [known limits](#known-limits)).
 
 A provisioned `quack` entry works the same way, with the token as the secret; without `fingerprint` its certificate is checked against the system trust store. A `password` property in an entry is ignored. In code-server passwords are kept in the browser by default ([Security](security.md)), so a provisioned profile leads to one password question per user and browser.
 

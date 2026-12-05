@@ -34,7 +34,7 @@ export async function oneStatement(tokenizer: SqlTokenizer, text: string): Promi
   const [span] = spans;
   if (!span) throw new ToolError('The text holds no statement.');
   if (spans.length > 1) {
-    throw new ToolError(`The text holds ${spans.length} statements; send one statement per call.`);
+    throw new ToolError(`The text holds ${spans.length} statements; send one statement per call.`, 'refused');
   }
   const [statement] = splitScript(source, tokens);
   const body = statement?.sql ?? source.trim();
@@ -51,6 +51,7 @@ export async function oneStatement(tokenizer: SqlTokenizer, text: string): Promi
           ? ''
           : ` It reads when ${names.map((name) => `"${name}"`).join(', ')} ${names.length === 1 ? 'is' : 'are'} quoted: an unquoted name that is also a keyword is taken as the keyword.`
       }`,
+      'refused',
     );
   }
   return { sql, tokens: judged };

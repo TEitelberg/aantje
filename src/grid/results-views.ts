@@ -175,6 +175,10 @@ export function resultView(host: HostPort, run: ResultsRunState, index: number):
       ...(set.truncated ? { cut: set.rows.length } : {}),
     },
   );
+  // The context menu of the grid offers Save Result as Table for a statement that only reads; the extension checks it.
+  if (run.statements.find((statement) => statement.index === set.statement)?.readsOnly === true) {
+    view.setAttribute('data-vscode-context', JSON.stringify({ aantjeReads: true }));
+  }
   view.append(...grid.elements);
   return { ...grid, elements: [view] };
 }

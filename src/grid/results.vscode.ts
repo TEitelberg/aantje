@@ -1,10 +1,11 @@
 import * as vscode from 'vscode';
 import { messageOf, userMessageOf } from '../errors';
+import { isCount, isObject, own } from '../guards';
 import type { QuietResult } from '../sql/editor';
 import { createPanel } from '../shell/host.vscode';
 import type { ResultsTarget, ResultsView } from '../sql/results';
 import type { SqlEvent } from '../sql/session';
-import { chooseExport, postSettings, receiveFrom, transfer } from './grid.vscode';
+import { chooseExport, exportShown, postSettings, receiveFrom, transfer } from './grid.vscode';
 import type { GridDeps } from './grid.vscode';
 import { aggregateQuery } from './chart-aggregate';
 import type { ColumnSummary, SummaryState } from './column-summary';
@@ -57,6 +58,8 @@ interface Entry {
   chart?: ChartMemory;
   /** What the page asked DuckDB to compute and that is still running. */
   computing?: AbortController;
+  /** The connection of the run, which the header of an HTML file of Export as File names. */
+  connection?: string;
 }
 
 /** One user action fires a burst of events (a move closes a tab and opens one); they are decided on once. */
@@ -209,6 +212,7 @@ export class ResultsPanels implements ResultsView {
     const known = this.entries.get(target.key);
     const entry = known ?? this.open(target);
     entry.title = `${target.title} · results`;
+    entry.connection = target.connection;
     if (entry.panel) {
       entry.panel.title = entry.title;
     }
@@ -236,6 +240,21 @@ export class ResultsPanels implements ResultsView {
 
   isCollapsed(key: string): boolean {
     return this.entries.get(key)?.collapsed === true;
+  }
+
+  /**
+   * The editor and the statement of the result set that the context of a menu of a page names (`aantjePanel`,
+   * `aantjeSet`), when the statement only reads: Save Result as Table. The text comes from the run that the extension
+   * keeps, never from the page.
+   */
+  readingStatement(context: unknown): { readonly key: string; readonly sql: string } | undefined {
+    if (!isObject(context)) return undefined;
+    const set = own(context, 'aantjeSet');
+    const found = [...this.entries].find(([, entry]) => entry.panelId === own(context, 'aantjePanel'));
+    const state = found?.[1].run.state;
+    const result = isCount(set) ? state?.resultSets[set as number] : undefined;
+    const statement = result && state?.statements.find(({ index }) => index === result.statement);
+    return found && statement?.readsOnly === true ? { key: found[0], sql: statement.sql } : undefined;
   }
 
   /** Closes the results of the document and keeps the run, or shows the run below its editor again. */
@@ -568,6 +587,19 @@ export class ResultsPanels implements ResultsView {
     }
   }
 
+  /** Export as File of a result set as Excel or HTML, from the rows that the extension keeps of the run. */
+  private async exportRows(
+    entry: Entry,
+    message: Extract<WebviewMessage, { type: 'exportRows' }>,
+  ): Promise<void> {
+    const { set } = message;
+    const result = set === undefined ? undefined : entry.run.state?.resultSets[set];
+    if (set === undefined || !result) return;
+    const { columns, rows } = result;
+    const origin = entry.connection === undefined ? {} : { connection: entry.connection };
+    await exportShown(this.deps, message, { columns, rows, stem: `result-${set + 1}`, origin });
+  }
+
   private async handle(key: string, entry: Entry, message: WebviewMessage): Promise<void> {
     const { run } = entry;
     switch (message.type) {
@@ -589,6 +621,9 @@ export class ResultsPanels implements ResultsView {
         break;
       case 'chooseExport':
         await chooseExport((answer) => void entry.panel?.webview.postMessage(answer), message.set);
+        break;
+      case 'exportRows':
+        await this.exportRows(entry, message);
         break;
       case 'reveal':
       case 'openQuery':

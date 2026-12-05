@@ -2,7 +2,9 @@
 // Edit Connection prefills from the profile, and the profile that the answers describe.
 import { homedir } from 'node:os';
 import type { StoredValueName } from '../storage/config';
+import { environmentAnswers, environmentOf } from './environment';
 import { fileRootsAnswer, fileRootsOf } from './file-roots';
+import { folderEntry } from './folder';
 import type { ConnectionKind, ConnectionProfile, PostgresProfile } from './profile';
 import { DEFAULT_PORT, DEFAULT_QUACK_PORT, effectiveStorage, expandHome } from './profile';
 import { blankStorageAnswers, sameStorage, storageAnswersOf, storageOf } from './storage-steps';
@@ -23,6 +25,8 @@ export type Field =
   | 'password'
   | 'readOnly'
   | 'fileRoots'
+  | 'environment'
+  | 'environmentColor'
   | StorageField
   | StoredValueName;
 export type Answers = Record<Field, string>;
@@ -59,6 +63,7 @@ export function initialAnswers(kind: ConnectionKind, existing: ConnectionProfile
     password: '',
     readOnly: 'no',
     fileRoots: fileRootsAnswer(existing),
+    ...environmentAnswers(existing?.environment),
     ...blankStorageAnswers(),
   };
   if (!existing) {
@@ -100,7 +105,10 @@ export function initialAnswers(kind: ConnectionKind, existing: ConnectionProfile
   }
 }
 
-/** The profile that the answers describe. `metadataSchema` is not asked for; it is carried over from the edited profile. */
+/**
+ * The profile that the answers describe. `metadataSchema` and the folder are not asked for; they are carried over from the
+ * edited profile.
+ */
 export function toProfile(
   id: string,
   kind: ConnectionKind,
@@ -119,6 +127,8 @@ export function toProfile(
       port: Number(answers.port),
       ssl,
       ...fingerprint,
+      ...folderEntry(existing?.folder),
+      ...environmentOf(answers),
     };
   }
   const readOnly = answers.readOnly === 'yes' ? { readOnly: true } : {};
@@ -134,6 +144,8 @@ export function toProfile(
       ...storage,
       ...fileRoots,
       ...readOnly,
+      ...folderEntry(existing?.folder),
+      ...environmentOf(answers),
     };
   }
   const previous = existing?.kind === 'postgres' ? existing : undefined;
@@ -160,6 +172,8 @@ export function toProfile(
     ...(legacy.azureAccount === undefined ? storage : legacy),
     ...fileRoots,
     ...signInOf(answers, legacy.azureAccount !== undefined),
+    ...folderEntry(existing?.folder),
+    ...environmentOf(answers),
   };
 }
 

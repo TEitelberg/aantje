@@ -5,6 +5,8 @@ export interface ResultsTarget {
   /** The key of the editor document; one panel per key. */
   readonly key: string;
   readonly title: string;
+  /** The name of the connection, which the header of an HTML file of Export as File names. */
+  readonly connection?: string;
 }
 
 /** Most cells (rows times columns) kept per run; the session stops reading beyond it, or wide results exhaust the host. */

@@ -19,6 +19,9 @@ import type { TreeNode } from '../tree/refs';
 import { openForTest, openWithPassword } from './connect';
 import type { ConnectDeps } from './connect';
 import { certificateFingerprint } from './fingerprint';
+import { askEnvironment } from './environment';
+import { askFolder, knownFolders } from './folder';
+import type { WizardUi } from './ports';
 import { createWizardUi } from './ports.vscode';
 import type { ConnectionProfile } from './profile';
 import { setStorageSignInFlow } from './storage-sign-in';
@@ -135,6 +138,8 @@ export function registerConnectionCommands(env: ConnectionCommandEnv): vscode.Di
       }
     }),
 
+    ...registerMarkings(register, store, ui),
+
     register('aantje.setStorageSignIn', async (node) => {
       const profile = node && store.get(node.ref.connectionId);
       if (!profile) {
@@ -205,6 +210,39 @@ export function registerConnectionCommands(env: ConnectionCommandEnv): vscode.Di
 
     register('aantje.refresh', (node) => {
       tree.refresh(node);
+    }),
+  ];
+}
+
+/**
+ * The markings of a connection, each written on its own into its entry, as Edit Connection writes it; the tree follows
+ * the setting: its environment and its folder in the explorer (#511).
+ */
+function registerMarkings(register: Register, store: ConnectionStore, ui: WizardUi): vscode.Disposable[] {
+  return [
+    // The environment of the connection on its own, without the other questions of Edit Connection (#511).
+    register('aantje.setConnectionEnvironment', async (node) => {
+      const profile = node && store.get(node.ref.connectionId);
+      if (!profile) {
+        return;
+      }
+      const answer = await askEnvironment(ui, `Set Environment of "${profile.name}"`, profile.environment);
+      if (answer !== undefined) {
+        await store.setEnvironment(profile.id, answer.environment);
+      }
+    }),
+
+    // The folder of the explorer: written into the entry as Edit Connection writes it; the tree follows the setting.
+    register('aantje.moveToFolder', async (node) => {
+      const profile = node && store.get(node.ref.connectionId);
+      if (!profile) {
+        return;
+      }
+      const known = knownFolders(store.list().map(({ folder }) => folder));
+      const folder = await askFolder(ui, profile.name, profile.folder, known);
+      if (folder !== undefined) {
+        await store.moveToFolder(profile.id, folder);
+      }
     }),
   ];
 }

@@ -137,7 +137,9 @@ export function registerDetailsCommand(env: DetailsEnv): vscode.Disposable[] {
   return [
     { dispose: () => report.dispose() },
     env.register(COMMAND, async (node) => {
-      const target = node ?? env.view.selection[0];
+      // A folder of connections belongs to none: the connection in use is meant then.
+      const selected = env.view.selection[0];
+      const target = node ?? (selected?.ref.kind === 'lakeFolder' ? undefined : selected);
       const profile = target ? store.get(target.ref.connectionId) : env.active.current();
       if (!profile) {
         showConnectFirst(GOAL);

@@ -1,5 +1,5 @@
 // The reports that look into the lake beyond its catalog tables: the Catalog Dashboard, the Parquet inspector, Suggest
-// Partitioning and Inactive Tables. One registration, so that the composition root names them once.
+// Partitioning, Inactive Tables and Search Data. One registration, so that the composition root names them once.
 import type * as vscode from 'vscode';
 import { registerCatalogDashboard } from './catalog-dashboard/commands.vscode';
 import type { DataAccessFactory } from './data/resolve';
@@ -8,6 +8,7 @@ import { registerInactiveTables } from './inactive-tables/commands.vscode';
 import type { ChoiceStore } from './inactive-tables/commands.vscode';
 import { registerParquetInspector } from './parquet/commands.vscode';
 import { registerPartitioning } from './partitioning/commands.vscode';
+import { registerSearchData } from './search-data/commands.vscode';
 import type { ReportCommandEnv } from './shell/report-port.vscode';
 import type { TableActionEnv } from './shell/table-actions.vscode';
 import type { QueryHistory } from './sql/history';
@@ -29,5 +30,6 @@ export function registerInsights(env: InsightEnv): vscode.Disposable[] {
     ...registerParquetInspector(env),
     ...registerPartitioning(env),
     ...registerInactiveTables(env),
+    ...registerSearchData(env),
   ];
 }

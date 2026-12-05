@@ -172,7 +172,7 @@ export function registerIcebergTools(server: McpServer, env: Env): void {
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     (args) =>
-      answer(env, { tool: 'iceberg_status', connection: args.connection }, async () => {
+      answer(env, { tool: 'iceberg_status', connection: args.connection, args }, async () => {
         const { profile } = await openCatalog(env, args.connection);
         const records = env.records(profile.id);
         const checked = await Promise.all(
@@ -243,7 +243,7 @@ export function registerIcebergTools(server: McpServer, env: Env): void {
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
     (args) =>
-      answer(env, { tool: 'request_iceberg_sync', connection: args.connection }, async () => {
+      answer(env, { tool: 'request_iceberg_sync', connection: args.connection, args }, async () => {
         const { profile } = await openCatalog(env, args.connection);
         const [target] = targetsOf(env, profile.id, args.target);
         if (!target) throw new ToolError(`The connection was not synced to "${args.target}".`);

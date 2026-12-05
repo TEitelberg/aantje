@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { open, rename, rm, stat } from 'node:fs/promises';
+import { mkdtemp, open, rename, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -78,4 +79,58 @@ export async function replacingFile<T>(path: string, write: (append: Append) => 
       await close().catch(() => undefined);
     }
   });
+}
+
+/**
+ * Puts `before` in front of the text of a file and `after` behind it, through `replacingFile`: the page around the table
+ * that DuckDB wrote as HTML (#504). The file is read in parts, so its text is never whole in memory; a failure leaves
+ * the file as it was.
+ */
+export async function wrapFile(path: string, before: string, after: string): Promise<void> {
+  await replacingFile(path, async (append) => {
+    await append(before);
+    // Closed before the new file replaces it, which Windows refuses while the file is open.
+    const source = await open(path, 'r');
+    try {
+      for await (const part of source.createReadStream({ encoding: 'utf8', autoClose: false })) {
+        await append(String(part));
+      }
+    } finally {
+      await source.close();
+    }
+    await append(after);
+  });
+}
+
+/**
+ * A file that the user chose is not always one of this machine: in code-server "Show Local" picks a file on the computer
+ * of the browser, and other file systems of VS Code exist too. DuckDB and the writers of aantje write files here, so such
+ * a file is written to a temporary folder first (`temporaryPathFor`, the same name) and `savingTo` delivers it.
+ */
+export async function temporaryPathFor(name: string): Promise<string> {
+  return join(await mkdtemp(join(tmpdir(), 'aantje-save-')), basename(name));
+}
+
+/**
+ * Runs `write`, which writes `path`. For a temporary path, `deliver` then brings the written file to the place that the
+ * user chose, and the temporary folder goes in any case; a write that wrote nothing (a cancelled question) delivers
+ * nothing.
+ */
+export async function savingTo<T>(
+  target: { readonly path: string; readonly temporary: boolean },
+  write: () => Promise<T>,
+  deliver: () => PromiseLike<void>,
+): Promise<T> {
+  if (!target.temporary) return write();
+  try {
+    const result = await write();
+    const written = await stat(target.path).then(
+      () => true,
+      () => false,
+    );
+    if (written) await deliver();
+    return result;
+  } finally {
+    await rm(dirname(target.path), { recursive: true, force: true });
+  }
 }

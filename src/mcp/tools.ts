@@ -47,7 +47,9 @@ const CONNECTIONS = z.object({
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
 
 /** The tools, the prompts and the resource of a session of the server. */
-export function registerCatalogTools(server: McpServer, env: McpCatalogEnv): void {
+export function registerCatalogTools(server: McpServer, shared: McpCatalogEnv): void {
+  // The calls of the session name its client in the MCP Query History, as its `initialize` named it.
+  const env: McpCatalogEnv = { ...shared, client: () => server.server.getClientVersion()?.name };
   server.registerTool(
     'list_connections',
     {
@@ -87,7 +89,7 @@ export function registerCatalogTools(server: McpServer, env: McpCatalogEnv): voi
       annotations: READ_ONLY,
     },
     (args, { signal }) =>
-      answer(env, { tool: 'list_objects', connection: args.connection }, async () =>
+      answer(env, { tool: 'list_objects', connection: args.connection, args }, async () =>
         listObjects(await openCatalog(env, args.connection), args.schema, signal),
       ),
   );
@@ -111,7 +113,7 @@ export function registerCatalogTools(server: McpServer, env: McpCatalogEnv): voi
       annotations: READ_ONLY,
     },
     (args, { signal }) =>
-      answer(env, { tool: 'describe_object', connection: args.connection }, async () =>
+      answer(env, { tool: 'describe_object', connection: args.connection, args }, async () =>
         describeObject(await openCatalog(env, args.connection), env.parser, args, signal),
       ),
   );
@@ -131,7 +133,7 @@ export function registerCatalogTools(server: McpServer, env: McpCatalogEnv): voi
       annotations: READ_ONLY,
     },
     (args, { signal }) =>
-      answer(env, { tool: 'table_statistics', connection: args.connection }, async () =>
+      answer(env, { tool: 'table_statistics', connection: args.connection, args }, async () =>
         tableStatistics(await openCatalog(env, args.connection), args, signal),
       ),
   );
@@ -150,7 +152,7 @@ export function registerCatalogTools(server: McpServer, env: McpCatalogEnv): voi
       annotations: READ_ONLY,
     },
     (args, { signal }) =>
-      answer(env, { tool: 'maintenance_advice', connection: args.connection }, async () => {
+      answer(env, { tool: 'maintenance_advice', connection: args.connection, args }, async () => {
         const catalog = await openCatalog(env, args.connection);
         const access = await env.dataAccess(catalog.profile);
         return maintenanceAdvice(catalog, access, args.schema, env.now?.() ?? new Date(), signal);

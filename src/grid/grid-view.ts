@@ -1,19 +1,18 @@
 /// <reference lib="dom" />
 // The data grid in the page: the preview of a table and each result set of the results page. The rules (sorting,
-// filtering, copying, the row window) are in model.ts; this file holds the state of one grid (the rows in view, the
-// focused cell, sort and filters) and turns it into DOM.
+// filtering, copying, the row window) are in model.ts, the range of cells in cell-range.ts, the search box in
+// grid-search.ts; this file holds the state of one grid (the rows in view, the marked cells, sort, filters and search)
+// and turns it into DOM.
 import {
   NULL_NOT_COPIED,
   TOOLTIP_CHARS,
   cellCopyText,
   changeWording,
   clip,
-  filterRows,
   nextSort,
   restoreView,
   rowWindow,
   saveView,
-  sortRows,
   statusText,
   toCsv,
   toJson,
@@ -22,11 +21,12 @@ import {
 } from './model';
 import type { RowWindow } from './model';
 import { rowKindsOf } from './protocol';
-import type { MenuCopy, PageSettings, RowsFormat, SaveFormat, WebviewMessage } from './protocol';
+import type { CopyScope, MenuCopy, PageSettings, RowsFormat, SaveFormat, WebviewMessage } from './protocol';
 import {
   dataRow,
   gridTable,
   plainHeader,
+  setFilterBox,
   sizerRow,
   sortMark,
   sortableHeader,
@@ -34,7 +34,16 @@ import {
   toolIconButton,
   toolbar,
 } from './render';
+import type { RowDrawing } from './render';
 import type { ResultTab } from './result-tab';
+import { collapsed, figuresText, holds, markedRect, rangeFigures, rangeTable, rectOf } from './cell-range';
+import type { Cell, CellRange } from './cell-range';
+import { shownRows } from './grid-search';
+import type { ShownRows } from './grid-search';
+import { listenToCells, paintRange } from './grid-selection';
+import type { Area } from './grid-selection';
+import { searchBox } from './search-box';
+import type { Found } from './search-box';
 import { resizableColumns } from './column-resize';
 import { columnStatistics } from './column-statistics';
 import { cutNotice } from './column-summary';
@@ -54,7 +63,7 @@ export interface HostPort {
 }
 
 /** What the grid copies itself; the statistics of the columns are copied by their own part. */
-type GridCopyScope = Exclude<MenuCopy, 'statistics'>;
+type GridCopyScope = Exclude<CopyScope, 'statistics' | 'text'>;
 
 /** The extension of a file of each format, for the name that the save dialog proposes. */
 const EXTENSIONS: Readonly<Record<SaveFormat, string>> = {
@@ -98,18 +107,6 @@ export interface GridOptions {
   readonly cut?: number;
 }
 
-function cursorMove(key: string, columns: number): [number, number] | undefined {
-  const moves: Record<string, [number, number]> = {
-    ArrowUp: [-1, 0],
-    ArrowDown: [1, 0],
-    ArrowLeft: [0, -1],
-    ArrowRight: [0, 1],
-    Home: [0, -columns],
-    End: [0, columns],
-  };
-  return moves[key];
-}
-
 type Rows = readonly (readonly GridValue[])[];
 
 interface WindowedRows {
@@ -118,8 +115,12 @@ interface WindowedRows {
   readonly scroll: HTMLElement;
   /** The cell of a row of the shown rows, while that row is drawn. */
   readonly cellAt: (row: number, column: number) => HTMLTableCellElement | undefined;
-  /** The row of the shown rows and the column of the data that a drawn cell shows. */
-  readonly positionOf: (row: HTMLTableRowElement, cell: HTMLTableCellElement) => [number, number];
+  /** The row of the shown rows and the column of the data of the drawn cell that an element of the body is in. */
+  readonly cellOf: (target: EventTarget | null) => Cell | undefined;
+  /** Where the rows show, below the sticky header. */
+  readonly area: () => Area;
+  /** The marked cells changed: the drawn rows mark them again. */
+  readonly repaint: () => void;
   /** Takes new rows and draws the ones at the scroll position. */
   readonly show: (rows: Rows) => void;
   /** Draws the selected cell unless it is drawn, makes it the tab stop and focuses it. */
@@ -128,6 +129,12 @@ interface WindowedRows {
   readonly update: () => void;
   /** The rows of the header changed: the drawn rows say their place again, and a focused cell stays clear of them. */
   readonly headChanged: () => void;
+}
+
+/** How the drawn rows look besides their values: the marked cells, and what `dataRow` needs of each row. */
+interface Drawing {
+  readonly paint: (cells: readonly HTMLTableCellElement[], row: number) => void;
+  readonly row: (index: number) => RowDrawing;
 }
 
 /**
@@ -139,9 +146,10 @@ interface WindowedRows {
 function windowedRows(
   data: GridData,
   headers: readonly HTMLElement[],
-  selected: () => readonly [number, number],
+  selected: () => Cell,
   more: readonly HTMLTableRowElement[],
   headRows: () => number,
+  drawing: Drawing,
 ): WindowedRows {
   const kinds = rowKindsOf(data);
   // Cells before the first data cell: the row number and, in a change grid, the row mark.
@@ -163,6 +171,9 @@ function windowedRows(
 
   const cellAt = (row: number, column: number): HTMLTableCellElement | undefined =>
     row < drawn.first ? undefined : body.rows[row - drawn.first]?.cells[column + lead];
+  const repaint = (): void => {
+    for (const row of body.rows) drawing.paint([...row.cells].slice(lead), drawn.first + row.sectionRowIndex);
+  };
 
   function sizeSpacers(): void {
     above.style.height = `${drawn.first * rowHeight}px`;
@@ -175,9 +186,12 @@ function windowedRows(
     body.replaceChildren(
       ...rows
         .slice(next.first, next.last)
-        .map((values, offset) => dataRow(data, kinds, values, next.first + offset, before)),
+        .map((values, offset) =>
+          dataRow(data, kinds, values, next.first + offset, before, drawing.row(next.first + offset)),
+        ),
     );
     for (const row of body.rows) widths.apply(row);
+    repaint();
     sizeSpacers();
     const cell = cellAt(...selected());
     cell?.setAttribute('tabindex', '0');
@@ -213,7 +227,24 @@ function windowedRows(
     body,
     scroll,
     cellAt,
-    positionOf: (row, cell) => [drawn.first + row.sectionRowIndex, cell.cellIndex - lead],
+    cellOf(target) {
+      const cell = target instanceof Element ? target.closest('td') : null;
+      const row = cell?.closest('tr');
+      return cell && row?.parentElement === body
+        ? [drawn.first + row.sectionRowIndex, cell.cellIndex - lead]
+        : undefined;
+    },
+    area() {
+      // A pixel inside the edges and below the sticky header, so that a point in it is on a cell of the body.
+      const box = scroll.getBoundingClientRect();
+      return {
+        left: box.left + 1,
+        top: box.top + head.offsetHeight + 1,
+        right: box.left + scroll.clientWidth - 1,
+        bottom: box.top + scroll.clientHeight - 1,
+      };
+    },
+    repaint,
     show(next) {
       rows = next;
       counted();
@@ -256,14 +287,15 @@ function windowedRows(
 
 /**
  * The bar above a grid: one group of icon buttons, evenly spaced: the toggle of the statistics of the columns first,
- * where it is found at any width, then Copy as Markdown and Export as File; then the status line. The other copies are
- * in the context menu of the cells.
+ * where it is found at any width, then Copy as Markdown and Export as File; then the search box and the status line.
+ * The other copies are in the context menu of the cells.
  */
 function gridToolbar(
   toggle: HTMLElement | undefined,
   copyMarkdown: () => void,
   chooseExport: () => void,
   status: HTMLElement,
+  search: HTMLElement,
 ): HTMLElement {
   return toolbar(
     [
@@ -272,7 +304,7 @@ function gridToolbar(
         toolIconButton(
           COPY_ICON,
           'Copy as Markdown',
-          'copy the rows shown as a Markdown table',
+          'copy the marked cells, or else the rows shown, as a Markdown table',
           copyMarkdown,
         ),
         toolIconButton(
@@ -282,6 +314,7 @@ function gridToolbar(
           chooseExport,
         ),
       ],
+      [search],
     ],
     status,
   );
@@ -319,10 +352,6 @@ function menuContext(body: HTMLElement, statistics: boolean): void {
   );
 }
 
-/** Ctrl+C or Cmd+C copies the selected cell, unless text is selected: then the browser copies that text. */
-const copiesCell = (event: KeyboardEvent): boolean =>
-  (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c' && !window.getSelection()?.toString();
-
 /** The element whose text a pointer is on, when the grid cuts that text: a cell, a name, a type, a figure. */
 function cutUnder(target: EventTarget | null): HTMLElement | undefined {
   const found = target instanceof Element ? target.closest('td, .cut') : null;
@@ -342,67 +371,116 @@ function tipCutTexts(scroll: HTMLElement): void {
 }
 
 /**
- * The text that a copy of the grid puts on the clipboard, from the rows shown and the selected cell (`at`): undefined
- * for nothing to copy, null for a NULL cell, which leaves the clipboard alone.
+ * The text that a copy of the grid puts on the clipboard, from the rows shown and the marked cells: undefined for
+ * nothing to copy, null for a NULL cell, which leaves the clipboard alone. A range copies as Copy Row copies a row
+ * (`range`), or as a Markdown table with the names of its columns.
  */
 function textToCopy(
   what: GridCopyScope,
   data: GridData,
   shown: Rows,
-  at: readonly [number, number],
+  range: CellRange,
   nulls: PageSettings['markdownNull'],
 ): string | null | undefined {
-  const values = shown[at[0]];
-  const column = data.columns[at[1]];
+  const [row, at] = range.focus;
+  const values = shown[row];
+  const column = data.columns[at];
+  const marked = () => rangeTable(data.columns, shown, rectOf(range));
   switch (what) {
     case 'all':
       return toTsv(data.columns, shown, true);
     case 'markdown':
       return toMarkdown(data.columns, shown, nulls);
+    case 'range':
+      return toTsv(marked().columns, marked().rows, false);
+    case 'rangeMarkdown':
+      return toMarkdown(marked().columns, marked().rows, nulls);
     case 'row':
       return values && toTsv(data.columns, [values], false);
     case 'cell': {
       if (!values || !column) {
         return undefined;
       }
-      const value = values[at[1]] ?? null;
+      const value = values[at] ?? null;
       return value === null ? null : cellCopyText(value, column.kind);
     }
   }
 }
 
-export function gridView(host: HostPort, data: GridData, options: GridOptions): ResultTab {
-  // The page is not kept alive while its tab is hidden: sort and filters survive in the webview state.
-  const view = restoreView(options.persist ? host.getState() : undefined, data);
-  // A change grid keeps the order of the changes (an update is two rows), so it has no sorting or filters.
-  const kinds = rowKindsOf(data);
-  let sort = view.sort;
-  let shown: Rows = [];
-  let focusRow = 0;
-  let focusColumn = 0;
-  let filterTimer: ReturnType<typeof setTimeout> | undefined;
-  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-  const filters = [...view.filters];
-  const status = statusLine();
-  const marks: HTMLElement[] = [];
-  const headers = data.columns.map((column, index) => {
+/** Copy Cell and Copy as Markdown copy the marked cells while they are a range. */
+const scopeOf = (what: MenuCopy, range: boolean): CopyScope =>
+  range && what === 'cell' ? 'range' : range && what === 'markdown' ? 'rangeMarkdown' : what;
+
+const clamp = (value: number, high: number): number => Math.min(Math.max(value, 0), high);
+
+/**
+ * The headers of the columns, each with its sort button and filter box (`marks` gets the sort marks), or plain in a
+ * change grid (`kinds`). `filtered` follows a change of the filter boxes.
+ */
+function columnHeaders(
+  data: GridData,
+  kinds: readonly unknown[] | undefined,
+  filters: string[],
+  marks: HTMLElement[],
+  handlers: { readonly sorted: (column: number) => void; readonly filtered: () => void },
+): HTMLTableCellElement[] {
+  return data.columns.map((column, index) => {
     if (kinds) {
       return plainHeader(column);
     }
     const mark = sortMark();
     marks[index] = mark;
     return sortableHeader(column, mark, filters[index] ?? '', {
-      onSort: () => {
-        sort = nextSort(sort, index);
-        refresh();
-      },
+      onSort: () => handlers.sorted(index),
       onFilter: (text) => {
         filters[index] = text;
-        clearTimeout(filterTimer);
-        filterTimer = setTimeout(refresh, FILTER_DELAY_MS);
+        handlers.filtered();
       },
     });
   });
+}
+
+/**
+ * A click on a value of the statistics: the filter goes into `filters` and into the box of its column, and `apply`
+ * filters the rows at once.
+ */
+const filterByValue =
+  (filters: string[], headers: readonly HTMLTableCellElement[], apply: () => void) =>
+  (column: number, text: string): void => {
+    filters[column] = text;
+    setFilterBox(headers[column], text);
+    apply();
+  };
+
+export function gridView(host: HostPort, data: GridData, options: GridOptions): ResultTab {
+  // The page is not kept alive while its tab is hidden: sort, filters and search survive in the webview state.
+  const view = restoreView(options.persist ? host.getState() : undefined, data);
+  // A change grid keeps the order of the changes (an update is two rows), so it has no sorting or filters; the search
+  // keeps both rows of an update.
+  const kinds = rowKindsOf(data);
+  let sort = view.sort;
+  let shown: Rows = [];
+  // The indexes in the data of the rows shown, where the search hides rows of a change grid.
+  let origins: ShownRows['origins'];
+  let found: Found = { key: '', test: undefined };
+  let range: CellRange = { anchor: [0, 0], focus: [0, 0] };
+  let filterTimer: ReturnType<typeof setTimeout> | undefined;
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  const filters = [...view.filters];
+  const status = statusLine();
+  const marks: HTMLElement[] = [];
+  const later = (): void => {
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(refresh, FILTER_DELAY_MS);
+  };
+  const headers = columnHeaders(data, kinds, filters, marks, {
+    sorted: (column) => {
+      sort = nextSort(sort, column);
+      refresh();
+    },
+    filtered: later,
+  });
+  const box = searchBox(view.search ?? { text: '', regex: false }, (typed) => (typed ? later() : refresh()));
   // The statistics of the columns, in the header; a change grid has them over its rows (#161).
   const ask = options.summarize;
   const statistics = ask
@@ -411,29 +489,39 @@ export function gridView(host: HostPort, data: GridData, options: GridOptions): 
         ask,
         changed: () => statisticsChanged(),
         ...(options.cut === undefined ? {} : { cut: options.cut }),
-        ...(kinds ? { marks: true } : {}),
+        // A change grid has no filters, so its values set none.
+        ...(kinds ? { marks: true } : { filter: filterByValue(filters, headers, refresh) }),
       })
     : undefined;
   const windowed = windowedRows(
     data,
     headers,
-    () => [focusRow, focusColumn],
+    () => range.focus,
     statistics ? [statistics.row] : [],
     () => (statistics?.showing() ? 2 : 1),
+    {
+      paint: (cells, row) => paintRange(cells, row, markedRect(range)),
+      row: (index) => ({ origin: origins?.[index] ?? index, hits: found.test?.hits }),
+    },
   );
 
   function refresh(): void {
-    const next = sortRows(filterRows(data.rows, data.columns, filters), data.columns, sort);
-    const changed = next.length !== shown.length || next.some((row, index) => row !== shown[index]);
-    shown = next;
-    focusRow = Math.min(focusRow, Math.max(shown.length - 1, 0));
-    if (changed) {
+    const now = box.found();
+    const next = shownRows(data, kinds, { filters, sort, test: now.test });
+    const changed = next.rows.length !== shown.length || next.rows.some((row, index) => row !== shown[index]);
+    const searched = now.key !== found.key;
+    shown = next.rows;
+    origins = next.origins;
+    found = now;
+    // The marked cells were cells of other rows: only the focused cell stays.
+    if (changed) range = collapsed(range, shown.length);
+    if (changed || searched) {
       windowed.show(shown);
     }
     if (options.persist) {
-      host.setState({ ...stateOf(host), ...saveView(data, { sort, filters }) });
+      host.setState({ ...stateOf(host), ...saveView(data, { sort, filters, ...box.kept() }) });
     }
-    status.textContent = statusText(data, shown.length);
+    showStatus();
     markSort(headers, marks, sort);
   }
 
@@ -442,63 +530,60 @@ export function gridView(host: HostPort, data: GridData, options: GridOptions): 
     menuContext(windowed.body, statistics?.showing() === true);
   }
 
-  function focusCell(row: number, column: number): void {
+  /** The row count, or the figures of the marked cells while they are a range. */
+  function showStatus(): void {
+    const rect = markedRect(range);
+    const text = rect ? figuresText(rangeFigures(data.columns, shown, rect)) : statusText(data, shown.length);
+    if (status.textContent !== text) status.textContent = text;
+  }
+
+  /** Focuses a cell; `extend` keeps where the range started, so that the cells up to this one are marked. */
+  function focusCell(row: number, column: number, extend = false): void {
     if (shown.length === 0 || data.columns.length === 0) {
       return;
     }
-    windowed.cellAt(focusRow, focusColumn)?.setAttribute('tabindex', '-1');
-    focusRow = Math.min(Math.max(row, 0), shown.length - 1);
-    focusColumn = Math.min(Math.max(column, 0), data.columns.length - 1);
+    windowed.cellAt(...range.focus)?.setAttribute('tabindex', '-1');
+    const focus: Cell = [clamp(row, shown.length - 1), clamp(column, data.columns.length - 1)];
+    const before = markedRect(range);
+    range = { anchor: extend ? range.anchor : focus, focus };
     windowed.focusSelected();
+    // One cell to another marks nothing.
+    if (before || markedRect(range)) windowed.repaint();
+    showStatus();
   }
 
   /** Replaces the row count in the status line for a moment. */
   function notice(message: string): void {
     status.textContent = message;
     clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => {
-      status.textContent = statusText(data, shown.length);
-    }, NOTICE_MS);
+    noticeTimer = setTimeout(showStatus, NOTICE_MS);
   }
 
   function copy(what: MenuCopy): void {
+    const scope = scopeOf(what, markedRect(range) !== undefined);
     const text =
-      what === 'statistics'
+      scope === 'statistics'
         ? statistics?.markdown()
-        : textToCopy(what, data, shown, [focusRow, focusColumn], host.settings().markdownNull);
+        : scope === 'text'
+          ? undefined
+          : textToCopy(scope, data, shown, range, host.settings().markdownNull);
     if (text === null) {
       notice(NULL_NOT_COPIED);
     } else if (text !== undefined) {
-      host.post({ type: 'copy', text, what });
+      host.post({ type: 'copy', text, what: scope });
     }
   }
 
-  /** The cell of a click or a right-click becomes the selected one. */
-  function select(target: EventTarget | null): void {
-    const cell = target instanceof Element ? target.closest('td') : null;
-    const row = cell?.closest('tr');
-    if (cell && row) {
-      focusCell(...windowed.positionOf(row, cell));
-    }
-  }
-
-  windowed.body.addEventListener('click', (event) => select(event.target));
-  // The context menu of VS Code then acts on this cell; the event goes on to VS Code, which opens the menu.
-  windowed.body.addEventListener('contextmenu', (event) => select(event.target));
-
+  listenToCells(windowed, {
+    columns: data.columns.length,
+    select: ([row, column], extend) => focusCell(row, column, extend),
+    move: (rows, columns, extend) => focusCell(range.focus[0] + rows, range.focus[1] + columns, extend),
+    inRange: ([row, column]) => holds(markedRect(range), row, column),
+    copy: () => copy('cell'),
+    find: box.focus,
+  });
   windowed.scroll.addEventListener('scroll', windowed.update, { passive: true });
   tipCutTexts(windowed.scroll);
-
-  windowed.body.addEventListener('keydown', (event) => {
-    const move = cursorMove(event.key, data.columns.length);
-    if (move) {
-      event.preventDefault();
-      focusCell(focusRow + move[0], focusColumn + move[1]);
-    } else if (copiesCell(event)) {
-      event.preventDefault();
-      copy('cell');
-    }
-  });
 
   if (options.set !== undefined) {
     // The context menu names the result set, so that its commands come back to this grid.
@@ -509,6 +594,7 @@ export function gridView(host: HostPort, data: GridData, options: GridOptions): 
     () => copy('markdown'),
     () => host.post({ type: 'chooseExport', ...(options.set === undefined ? {} : { set: options.set }) }),
     status,
+    box.element,
   );
   refresh();
   menuContext(windowed.body, false);
@@ -530,7 +616,7 @@ export function gridView(host: HostPort, data: GridData, options: GridOptions): 
     grid: {
       summary: (state) => statistics?.receive(state),
       copy,
-      exportAs: (format) => saveAs(host, format, rowsAs(format, data, shown, host), options.fileStem),
+      exportAs: (format) => exportRows(host, format, data, shown, options),
     },
   };
 }
@@ -543,8 +629,38 @@ function stateOf(host: HostPort): Record<string, unknown> {
     : {};
 }
 
+/**
+ * Export as File of the rows shown: the page writes CSV, JSON and Markdown; for Excel and HTML it names the rows by their
+ * places in `data.rows`, in the order shown, and the extension writes them from its own copy (#504).
+ */
+function exportRows(
+  host: HostPort,
+  format: RowsFormat,
+  data: GridData,
+  shown: Rows,
+  options: GridOptions,
+): void {
+  if (format === 'xlsx' || format === 'html') {
+    const places = new Map(data.rows.map((row, index) => [row, index]));
+    const rows = shown.map((row) => places.get(row) ?? -1).filter((index) => index >= 0);
+    host.post({
+      type: 'exportRows',
+      format,
+      rows,
+      ...(options.set === undefined ? {} : { set: options.set }),
+    });
+  } else {
+    saveAs(host, format, rowsAs(format, data, shown, host), options.fileStem);
+  }
+}
+
 /** The rows shown as the text of a file. */
-function rowsAs(format: RowsFormat, data: GridData, shown: Rows, host: HostPort): string {
+function rowsAs(
+  format: Exclude<RowsFormat, 'xlsx' | 'html'>,
+  data: GridData,
+  shown: Rows,
+  host: HostPort,
+): string {
   if (format === 'csv') return toCsv(data.columns, shown);
   return format === 'json'
     ? toJson(data.columns, shown)

@@ -19,6 +19,7 @@ The reports of aantje are webview panels with one look and one way to work: a he
 | [Parquet inspector](parquet-inspector.md) | Reports submenu of a table; a `.parquet` file in the Files folder            | `aantje.inspectDataFiles`, `aantje.inspectParquetFile`                                                         |
 | [Suggest Partitioning](partitioning.md)   | Reports submenu of a table                                                   | `aantje.suggestPartitioning`                                                                                   |
 | [Inactive Tables](inactive-tables.md)     | Reports submenu of an open connection and of a schema                        | `aantje.showInactiveTables`                                                                                    |
+| [Search Data](search-data.md)             | Context menu of an open connection, a schema, its Tables folder and a table  | `aantje.searchData`                                                                                            |
 
 ## The Reports submenu
 
@@ -58,7 +59,7 @@ Every report but the Iceberg report ([Sync to Iceberg](iceberg.md#the-report)) h
 
 The page does not send the document. It posts `{ type: 'markdown' }`, with a `view` when the report has filters. The extension checks the view with the guard of the report, fits it to the data it holds and builds the text itself. A request with an undeclared field, a view of the wrong shape or a `markdown` text is ignored.
 
-Each report with **Open as Markdown** has a pure `toMarkdown(data, view)` in a module without `vscode`: `src/<report>/markdown.ts` (`statisticsMarkdown`, `snapshotReportMarkdown`, `schemaHistoryMarkdown`, `activityMarkdown`, `storageMarkdown`, `healthMarkdown`, `dependenciesMarkdown`, `advisorMarkdown`, `growthMarkdown`, `propertiesMarkdown`, `dashboardMarkdown`, `parquetMarkdown`, `partitionMarkdown`, `inactiveMarkdown`). Rules:
+Each report with **Open as Markdown** has a pure `toMarkdown(data, view)` in a module without `vscode`: `src/<report>/markdown.ts` (`statisticsMarkdown`, `snapshotReportMarkdown`, `schemaHistoryMarkdown`, `activityMarkdown`, `storageMarkdown`, `healthMarkdown`, `dependenciesMarkdown`, `advisorMarkdown`, `growthMarkdown`, `propertiesMarkdown`, `dashboardMarkdown`, `parquetMarkdown`, `partitionMarkdown`, `inactiveMarkdown`, `searchMarkdown`). Rules:
 
 - A title, a summary, then tables and details. The filters are named as text.
 - Everything from the catalog (names, authors, messages, the filter text) goes through `code()` in `src/markdown.ts`: a code span on one line with pipes escaped, so nothing renders and no table cell breaks. The connection name in the title goes through `markdownText`.

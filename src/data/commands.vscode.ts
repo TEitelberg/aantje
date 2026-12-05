@@ -21,9 +21,14 @@ import type { CatalogTree } from '../tree/model';
 import { readDataSettings } from './access.vscode';
 import { readTrusting } from './confirm';
 import type { S3CredentialStore } from './credentials';
-import { checkRelation, previewTable, readChanges } from './engine';
+import { fileTypeOf } from '../files/kinds';
+import { pickerLabel } from '../messages';
+import { count } from '../shell/model';
+import { checkRelation, previewFile, previewTable, readChanges } from './engine';
 import { exportToFile } from './export.vscode';
-import { summarizeRelation } from './summary';
+import { fileGridKey } from './file-read';
+import type { FileRef } from './file-read';
+import { summarizeFile, summarizeRelation } from './summary';
 import { scriptInsertData } from './insert-data.vscode';
 import { changesKey, changesTitle, gridKey, gridTitle } from './relation';
 import { resolveTarget } from './resolve';
@@ -36,6 +41,8 @@ import type { SessionAttachment } from '../sql/editor';
 export interface DataActions {
   /** Shows the first rows of the relation at the snapshot (undefined: the latest) in its grid. */
   readonly showRows: (target: DataTarget, snapshot: SnapshotId | undefined) => Promise<void>;
+  /** Shows every row of a file of the Files folder in its grid (Preview File), cancellable. */
+  readonly showFile: (profile: ConnectionProfile, file: FileRef) => Promise<void>;
   /** Shows the changes of a table in the grid of that table and range, cancellable. */
   readonly showChanges: (
     target: Pick<DataTarget, 'relation' | 'profile'>,
@@ -103,6 +110,32 @@ export function createDataActions(env: DataActionsEnv): DataActions {
       gridTitle(relation, profile.name, snapshot, data.limit),
       data,
       summarize,
+      undefined,
+      { connection: profile.name, snapshot: snapshot === undefined ? 'latest' : `@${snapshot}` },
+    );
+  };
+
+  const showFile: DataActions['showFile'] = async (profile, file) => {
+    const name = pickerLabel(file.name);
+    const data = await withCancel(`Reading ${name}...`, async (signal) =>
+      previewFile(await env.dataAccess(profile, undefined), file, signal),
+    );
+    // The pane of the columns: SUMMARIZE of the whole file, read again by the reader of its kind.
+    const summarize = (cancel: AbortSignal) =>
+      withCancel(`Summarizing the columns of ${name}...`, async (signal) =>
+        summarizeFile(await env.dataAccess(profile, undefined), file, AbortSignal.any([signal, cancel])),
+      );
+    // Title and heading name the limit, as the title of a table preview does; the status line says when more rows exist.
+    env.grid.show(
+      fileGridKey(profile.id, file.path),
+      `${name} (top ${data.limit}) · ${profile.name}`,
+      data,
+      summarize,
+      {
+        title: reportHeading('Preview File', name),
+        subtitle: `Top ${count(data.limit)} rows · ${pickerLabel(file.path)} · ${profile.name}`,
+      },
+      { connection: profile.name },
     );
   };
 
@@ -114,10 +147,17 @@ export function createDataActions(env: DataActionsEnv): DataActions {
       readChanges(access, relation.table, range, signal),
     );
     // The header of the grid names it as its menu does, with the range and the connection below (#161).
-    env.grid.show(changesKey(relation, range), changesTitle(relation, profile.name, range), data, undefined, {
-      title: reportHeading('Show Changes', name),
-      subtitle: `@${range.from} → @${range.to} · ${profile.name}`,
-    });
+    env.grid.show(
+      changesKey(relation, range),
+      changesTitle(relation, profile.name, range),
+      data,
+      undefined,
+      {
+        title: reportHeading('Show Changes', name),
+        subtitle: `@${range.from} → @${range.to} · ${profile.name}`,
+      },
+      { connection: profile.name, snapshot: `@${range.from} → @${range.to}` },
+    );
   };
 
   const createNotebook: DataActions['createNotebook'] = async (target, pinned, shown) => {
@@ -146,6 +186,7 @@ export function createDataActions(env: DataActionsEnv): DataActions {
 
   return {
     showRows,
+    showFile,
     showChanges,
     createNotebook,
     openSql: env.openSql,
@@ -165,6 +206,8 @@ interface DataCommandEnv {
   /** DuckDB's tokenizer for the scripts that copy catalog text; it runs nothing. */
   readonly tokenize: Tokenize;
   readonly register: Register;
+  /** The folder of the extension, whose logo of aantje heads an HTML file of Export. */
+  readonly extensionUri?: vscode.Uri;
 }
 
 /**
@@ -191,10 +234,19 @@ export function registerDataCommands(env: DataCommandEnv): vscode.Disposable[] {
       }
     }),
 
+    register('aantje.previewFile', async (node) => {
+      const ref = node?.ref;
+      if (ref?.kind !== 'file') return;
+      const kind = fileTypeOf(ref.entry.name)?.kind;
+      const profile = store.get(ref.connectionId);
+      if (kind === undefined || !profile) return;
+      await env.actions.showFile(profile, { path: ref.entry.path, name: ref.entry.name, kind });
+    }),
+
     register('aantje.exportRelation', async (node) => {
       const found = await target(node);
       if (found) {
-        await exportToFile(env.actions, found, shownSnapshot(found.state));
+        await exportToFile(env.actions, found, shownSnapshot(found.state), env.extensionUri);
       }
     }),
 

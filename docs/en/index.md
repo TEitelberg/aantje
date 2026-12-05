@@ -23,6 +23,7 @@ aantje is an explorer and SQL editor for DuckLake catalogs in VS Code and code-s
 | [Time travel](time-travel.md)                                 | Query at Snapshot, Compare Table and Snapshots, Show Changes, both restore scripts.           |
 | [Schema Compare and Data Compare](compare.md)                 | Two tables or two schemas, the rows of two tables, and Script as Update that aligns them.     |
 | [Data access](data-access.md)                                 | Select Top 1000 Rows: the private DuckDB, S3, views and trust.                                |
+| [Search Data](search-data.md)                                 | A value in the data of the tables of a lake, a schema or one table.                           |
 | [Data grid](grid.md)                                          | The webview grid and its protocol.                                                            |
 | [Notebooks](notebooks.md)                                     | Create Notebook.                                                                              |
 | [SQL editor](sql-editor.md)                                   | Documents, connections, sessions, runs.                                                       |

@@ -6,7 +6,8 @@ import type { RelationColumn } from '../data/types';
 import { fileTypeOf } from '../files/kinds';
 import type { FileEntry } from '../files/listing';
 import type { IcebergRow } from '../iceberg/service';
-import { visibleLine as shown } from '../markdown';
+import type { TableMark } from '../optional/tree';
+import { markdownText, visibleLine as shown } from '../markdown';
 import type { Favorite, HistoryEntry, HistoryStatus } from '../sql/history';
 import {
   columnDescription,
@@ -20,6 +21,7 @@ import {
   FILES_TOOLTIP,
   macroDescription,
   macroTooltip,
+  MCP_HISTORY_TOOLTIP,
   partitioningTooltip,
   QUERY_HISTORY_TOOLTIP,
   queryDescription,
@@ -93,13 +95,18 @@ const AWS_STATUS = {
 const TABLE = { contextValue: 'table' } as const;
 /**
  * The end of the context value of a table that an optional module has something linked to (OptionalTree.tableLine): the
- * menus of the core match `table(\\.azure)?(\\.linked)?`, a menu of the module only the linked tables.
+ * menus of the core match `table(\\.azure)?(\\.linked)?(\\.gated)?`, a menu of the module only the linked tables.
  */
 export const LINKED = '.linked';
-/** The context value of a table with or without the mark of a link. */
-export function linkedContext(contextValue: string, linked: boolean): string {
-  const base = contextValue.endsWith(LINKED) ? contextValue.slice(0, -LINKED.length) : contextValue;
-  return linked ? `${base}${LINKED}` : base;
+/**
+ * The context value of a table with or without the mark of a link, then the marks of the modules (OptionalTree.tableMarks)
+ * in the order of their words: `table.azure.linked.gated`.
+ */
+export function linkedContext(contextValue: string, linked: boolean, marks: readonly string[] = []): string {
+  // The kind of the node (`table`, `table.azure`) comes first; whatever followed it was a link or a mark.
+  const base = /^table(\.azure)?/.exec(contextValue)?.[0] ?? contextValue;
+  const words = [...new Set(marks)].toSorted().map((word) => `.${word}`);
+  return `${base}${linked ? LINKED : ''}${words.join('')}`;
 }
 
 /** The colour of the icon of a row that stands out: what belongs to it elsewhere may no longer fit it. */
@@ -110,8 +117,9 @@ const WARNING_TABLE_LOGO = 'module/table';
 
 /**
  * What others know of a table, on its node: the lines of its copies to Iceberg below its tooltip and their hint
- * (`Iceberg: n behind`) as its description, and the line of an optional module, which marks the context value as
- * linked; a module that says the table `warns` colours its icon. True when anything changed.
+ * (`Iceberg: n behind`) as its description, the line of an optional module, which marks the context value as linked,
+ * and the marks of the modules, each a word at the end of the context value and a line of the tooltip; a module that
+ * says the table `warns` colours its icon. True when anything changed.
  */
 export function decorateTableNode(
   node: TreeNode,
@@ -119,18 +127,25 @@ export function decorateTableNode(
     readonly lines: readonly string[];
     readonly hint: string | undefined;
     readonly module: string | undefined;
+    readonly marks?: readonly TableMark[] | undefined;
     readonly warns?: boolean | undefined;
   },
 ): boolean {
   if (node.ref.kind !== 'table') return false;
   const { module } = known;
+  const marks = known.marks ?? [];
   const tooltip = [
     tableTooltip(node.ref.schema, node.ref.table),
     ...known.lines,
     ...(module ? [module] : []),
+    ...marks.map((mark) => mark.line),
   ];
   const text = tooltip.join('\n\n');
-  const contextValue = linkedContext(node.contextValue, module !== undefined);
+  const contextValue = linkedContext(
+    node.contextValue,
+    module !== undefined,
+    marks.map((mark) => mark.word),
+  );
   const iconColor = known.warns === true ? WARNING_COLOR : undefined;
   // A theme colour is lost when the row is selected; a file keeps its colour, so a warning table shows a file.
   const logo = iconColor === undefined ? undefined : WARNING_TABLE_LOGO;
@@ -173,6 +188,7 @@ const FOLDERS = {
   snapshots: { label: 'Snapshots', segment: 'snapshots', contextValue: 'folder.snapshots' },
   queryHistory: { label: 'Query History', segment: 'queries', contextValue: 'folder.queryHistory' },
   favorites: { label: 'Favorites', segment: 'favorites', contextValue: 'folder.favorites' },
+  mcpHistory: { label: 'MCP Query History', segment: 'mcp', contextValue: 'folder.mcpHistory' },
   files: { label: 'Files', segment: 'files', contextValue: 'folder.files' },
   iceberg: { label: 'Iceberg', segment: 'iceberg', contextValue: 'folder.iceberg' },
 } as const;
@@ -211,6 +227,11 @@ export function connectionNodeId(connectionId: string): string {
   return encodeURIComponent(connectionId);
 }
 
+/** A folder of connections: `folder:` and the encoded parts of its path, which no connection or module root can have. */
+export function lakeFolderId(path: string): string {
+  return `folder:${path.split('/').map(encodeURIComponent).join('/')}`;
+}
+
 export function schemaNodeId(parentId: string, schemaId: number): string {
   return `${parentId}/s${schemaId}`;
 }
@@ -237,11 +258,19 @@ export function connectionPresentation(
   state: ConnectionState,
   expandable: boolean,
   notice?: ConnectionNotice,
-): Pick<TreeNode, 'label' | 'description' | 'tooltip' | 'icon' | 'contextValue' | 'hasChildren'> {
-  const description = connectionDescription(profile.kind, state);
+): Pick<
+  TreeNode,
+  'label' | 'description' | 'tooltip' | 'icon' | 'contextValue' | 'hasChildren' | 'labelColor'
+> {
+  // The environment marks the connection: its label before the description, its colour on the label (always set, so that
+  // a node that updates in place loses an old one).
+  const description = [notice?.label, profile.environment?.label, connectionDescription(profile.kind, state)]
+    .filter((part) => part !== undefined)
+    .join(' · ');
   const presentation = {
     label: profile.name,
-    description: notice === undefined ? description : `${notice.label} · ${description}`,
+    description,
+    labelColor: profile.environment?.color,
     tooltip: connectionTooltip(profile, state, notice),
     ...STATUS[state.status],
     ...(notice !== undefined && state.status !== 'connecting' ? NOTICED : {}),
@@ -253,6 +282,20 @@ export function connectionPresentation(
   // no longer read-only gets the icon of its status again.
   const locked = profile.readOnly === true ? READ_ONLY_ICON[presentation.icon] : undefined;
   return locked === undefined ? presentation : { ...presentation, icon: locked };
+}
+
+/** A folder of connections at its path (`Customers/Contoso`); it starts expanded and has no menu. */
+export function lakeFolderNode(path: string): TreeNode {
+  return {
+    id: lakeFolderId(path),
+    ref: { kind: 'lakeFolder', connectionId: '', path },
+    label: shown(path.slice(path.lastIndexOf('/') + 1)),
+    tooltip: markdownText(path),
+    icon: 'folder',
+    contextValue: 'lakeFolder',
+    hasChildren: true,
+    expanded: true,
+  };
 }
 
 export function schemaNode(parent: TreeNode, schema: SchemaInfo): TreeNode {
@@ -327,6 +370,8 @@ function folderPresentation(folder: FolderRef): Pick<TreeNode, 'description' | '
       return { tooltip: QUERY_HISTORY_TOOLTIP, hasChildren: true };
     case 'favorites':
       return { tooltip: FAVORITES_TOOLTIP, hasChildren: true };
+    case 'mcpHistory':
+      return { tooltip: MCP_HISTORY_TOOLTIP, hasChildren: true };
     case 'files':
       return { tooltip: FILES_TOOLTIP, hasChildren: true };
     case 'iceberg':
@@ -483,7 +528,16 @@ export function columnNode(
  */
 export const CLICK_QUERY = '_aantje.clickQueryHistoryEntry';
 
-const OPEN_QUERY = { id: CLICK_QUERY, title: 'Open as New Query' } as const;
+export const OPEN_QUERY = { id: CLICK_QUERY, title: 'Open as New Query' } as const;
+
+/**
+ * The tool calls of the MCP Query History (`mcpCallNodes` of `histories.ts`): one with a statement is a `query` node with
+ * the commands of a statement of the Query History, one without a `detail` node, which has none.
+ */
+export const MCP_CALL_NODES = {
+  statement: { contextValue: 'query.mcp' },
+  call: { contextValue: 'detail.mcp' },
+} as const;
 
 /**
  * The children of the folder Query History: the folder Favorites while the connection has any, then the statements,

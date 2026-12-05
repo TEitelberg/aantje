@@ -69,6 +69,7 @@ import { registerScriptCommands } from './script-commands.vscode';
 import { disposeAll } from './shutdown';
 import { registerSnapshotReportCommand } from './snapshot-report/commands.vscode';
 import { catalogCache, trustedViewColumns } from './sql/catalog-cache';
+import { DocumentEnvironments } from './sql/document-environment';
 import type { QueryEditors } from './sql/editor';
 import {
   createQueryEditors,
@@ -90,11 +91,13 @@ import { resolveStorage } from './storage/resolve';
 import { statisticsKind } from './stats/kind';
 import { registerTimeTravelCommands } from './time-travel.vscode';
 import { performanceTips } from './tips/connection';
+import { createMcpHistory } from './mcp/history.vscode';
 import { registerMcpServer } from './mcp/mcp.vscode';
 import { createTreeFilters } from './tree/filter.vscode';
 import { readSnapshotLimit } from './tree/snapshots.vscode';
 import { registerTemplates } from './templates/commands.vscode';
 import { CatalogTree } from './tree/model';
+import { recordChanges } from './tree/histories';
 import { CatalogTreeProvider } from './tree/provider.vscode';
 import type { TreeNode } from './tree/refs';
 
@@ -130,7 +133,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi | undef
   const logger = createOutputChannelLogger(secrets);
   context.subscriptions.push(logger);
   const core = createCore(context, secrets, logger);
-  const gridDeps = createGridDeps(logger, context.globalState);
+  const gridDeps = createGridDeps(logger, context.globalState, context.extensionUri);
   context.subscriptions.push(...registerGridCommands(logger, gridDeps.pages));
   const shared: Shared = { logger, register: commandRegistrar(logger), gridDeps };
   const sql = createSqlEditors(context, core, shared);
@@ -234,7 +237,9 @@ function createSqlEditors(context: vscode.ExtensionContext, core: Core, { logger
 /** The tree view, the connection that commands without a node act on, and the watch on `aantje.connections`. */
 function createExplorer(context: vscode.ExtensionContext, core: Core, editors: QueryEditors, logger: Logger) {
   const { store, catalogTree: tree } = core;
-  const provider = new CatalogTreeProvider(tree, (l) => core.history.onDidChange(l), context.extensionUri);
+  const provider = new CatalogTreeProvider(tree, recordChanges(core), context.extensionUri, () =>
+    store.list(),
+  );
   const view = vscode.window.createTreeView('aantje.catalogs', {
     treeDataProvider: provider,
     showCollapseAll: true,
@@ -368,9 +373,10 @@ function registerSqlEditing(
       register,
       setContext,
       results: panels,
+      documents: new DocumentEnvironments(context.workspaceState),
     }),
     ...registerLenses({ editors, service, logger, editorOf, connectionOf, tipsFor }),
-    registerRunToFile({ editors, service, logger, editorOf }),
+    registerRunToFile({ editors, service, logger, editorOf, extensionUri: context.extensionUri }),
     ...registerSqlFormatting({ service, logger, connectionOf }),
     ...registerQueryHistory({ history: core.history, tree, editors, register }),
   );
@@ -428,6 +434,7 @@ function registerExplorerCommands(
       confirmViews: core.confirmViewsOf,
       tokenize: (text) => env.parser.tokenize(text),
       register,
+      extensionUri: context.extensionUri,
     }),
     ...registerIcebergCommands({ ...env.reports, ...core.iceberg, dataAccess: core.dataAccess }),
     ...registerAzureCommands({
@@ -581,6 +588,7 @@ function createCore(context: vscode.ExtensionContext, secrets: SecretRegistry, l
     logger,
   );
   const history = createQueryHistory(context.globalState, logger, secrets);
+  const mcpHistory = createMcpHistory(context.globalState, logger, secrets);
   const filters = createTreeFilters(context.workspaceState, logger);
   const pendingLakes = new PendingLakes(context.globalState, createSecretsPort(context.secrets), (value) =>
     secrets.add(value),
@@ -597,6 +605,7 @@ function createCore(context: vscode.ExtensionContext, secrets: SecretRegistry, l
       describe: describeRelation,
     }),
     queryHistory: history,
+    mcpHistory,
     filters,
     snapshotLimit: readSnapshotLimit,
     iceberg: iceberg.statuses,
@@ -650,9 +659,13 @@ function createCore(context: vscode.ExtensionContext, secrets: SecretRegistry, l
       secrets.add(value),
     ),
     history,
+    mcpHistory,
     filters,
     // What aantje keeps of a connection besides its profile: a removed connection takes it along.
-    records: { clear: (id: string) => history.clear(id).then(() => filters.forget(id)) },
+    records: {
+      clear: (id: string) =>
+        Promise.all([history.clear(id), mcpHistory.clear(id)]).then(() => filters.forget(id)),
+    },
     iceberg,
     optional,
   };

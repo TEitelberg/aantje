@@ -538,7 +538,7 @@ export class QueryEditors {
     const { results, ui } = this.deps;
     const now = (): number => this.deps.now?.() ?? Date.now();
     const run = new RunTracker({
-      target: { key, title: `${entry.name} · ${profile.name}` },
+      target: { key, title: `${entry.name} · ${profile.name}`, connection: profile.name },
       results,
       now,
       record: script.record && this.deps.history ? new RunRecord(script.text, now, asked.answers) : undefined,

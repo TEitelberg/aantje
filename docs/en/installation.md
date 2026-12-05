@@ -35,7 +35,7 @@ code-server --install-extension teitelberg.aantje-dev
 From a VSIX of your platform, for a machine that reaches no registry or to try a package:
 
 ```bash
-code --install-extension aantje-dev-win32-x64-0.3.1.vsix
+code --install-extension aantje-dev-win32-x64-0.4.0.vsix
 ```
 
 Or open the Extensions view, choose `...` (Views and More Actions), then **Install from VSIX...**, and select the file. Reload the window afterwards. Installing a newer VSIX over an older one updates it; `code --uninstall-extension teitelberg.aantje-dev` removes it.
@@ -43,7 +43,7 @@ Or open the Extensions view, choose `...` (Views and More Actions), then **Insta
 code-server:
 
 ```bash
-code-server --install-extension aantje-dev-linux-x64-0.3.1.vsix
+code-server --install-extension aantje-dev-linux-x64-0.4.0.vsix
 ```
 
 Add `--extensions-dir <dir>` for a non-default extensions directory. Run the command as the user that runs code-server. Reload the browser tab afterwards. In a container the extension is gone when the container is re-created, so install it while you build the image.
@@ -65,7 +65,7 @@ Up to version 0.3.0 the extension had the id `teitelberg.aantje`. Uninstall it, 
   - the secrets of Iceberg targets;
   - the passwords of Azure and AWS lakes whose creation had not finished.
 - Global state:
-  - the query history, the favourites and the commit messages of every connection;
+  - the query history, the favourites, the commit messages and the MCP Query History of every connection;
   - the views that you trust (aantje asks before it resolves views again);
   - the record of the lakes that aantje created in Azure or AWS: **Delete Azure DuckLake...**, **Delete AWS DuckLake...** and **Allow My IP** are not offered for them any more, and **Finish Creating ... DuckLake...** no longer finds a creation that was still running; the resources stay in your cloud account, so delete or change them there;
   - the records of the Iceberg copies and of the syncs that failed, so a report shows no copy until the next sync writes it (the Iceberg tables stay where they are);

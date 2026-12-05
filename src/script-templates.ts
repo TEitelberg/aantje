@@ -334,9 +334,10 @@ export function scriptKindOf(ref: NodeRef): ScriptKind | undefined {
     case 'column':
       return ref.member ? 'column.member' : 'column';
     case 'folder':
-      // The Query History holds statements, Files the storage and an Iceberg row a copy, not catalog objects: no Script as.
+      // The Query Histories hold statements, Files the storage and an Iceberg row a copy, not catalog objects: no Script as.
       return ref.folder === 'queryHistory' ||
         ref.folder === 'favorites' ||
+        ref.folder === 'mcpHistory' ||
         ref.folder === 'files' ||
         ref.folder === 'iceberg'
         ? undefined
@@ -348,6 +349,7 @@ export function scriptKindOf(ref: NodeRef): ScriptKind | undefined {
     case 'fileFolder':
     case 'file':
     case 'module':
+    case 'lakeFolder':
       return undefined;
     default:
       return ref.kind;

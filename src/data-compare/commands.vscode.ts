@@ -45,7 +45,7 @@ const SCRIPT = 'Script as Update';
 const SWAP = 'Swap Sides';
 const WHOLE_ROWS = 'Compare Whole Rows';
 /** The alias of a source of another connection in the session of the script's document. */
-const SOURCE_ALIAS = 'source_lake';
+export const SOURCE_ALIAS = 'source_lake';
 
 /** A table that was picked, with the reader of its catalog at the snapshot its tree shows. */
 interface PickedTable {
