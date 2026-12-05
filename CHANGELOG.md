@@ -1,6 +1,8 @@
 # Changelog
 
-## [0.4.0] - 2026-12-04
+## [0.4.1] - 2026-12-05
+
+There is no release 0.4.0: its build was replaced before it was published, by this one with the updated dependencies.
 
 Also in this release: Preview File for the files of a lake, pictures for every column in Column Statistics with a click that filters, a search box and ranges of cells in the grid, Excel and HTML exports, Search Data across the tables of a lake, Save Result as Table and Copy to Connection, a question before TRUNCATE and DROP, a history of what AI assistants ran through the MCP server, and environments, colours and folders for connections.
 
@@ -42,6 +44,7 @@ Also in this release: Preview File for the files of a lake, pictures for every c
   - **Documents.** **Set Environment of Document...** gives a single SQL document an environment of its own, which wins over that of its connection, also for a document without a connection.
   - **Folders.** A connection can sit in a folder of the explorer (`Customers/Contoso`), and **Move to Folder...** moves it.
   - Environments and folders change no behaviour.
+- Updated: the AWS SDK clients for IAM, Service Quotas and STS and the RDS signer (3.1181), and cross-spawn 7.1.2 and minimatch 11.0.10 in the tools of the build and the tests (security fixes; aantje itself bundles neither).
 
 ## [0.3.1] - 2026-12-02
 

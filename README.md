@@ -67,7 +67,7 @@ codium --install-extension teitelberg.aantje-dev
 code-server --install-extension teitelberg.aantje-dev
 ```
 
-Or install the VSIX package of your platform from the [releases page](https://github.com/TEitelberg/aantje/releases) with **Extensions: Install from VSIX...** or `code --install-extension aantje-dev-win32-x64-0.4.0.vsix`.
+Or install the VSIX package of your platform from the [releases page](https://github.com/TEitelberg/aantje/releases) with **Extensions: Install from VSIX...** or `code --install-extension aantje-dev-win32-x64-0.4.1.vsix`.
 
 If you installed aantje under its earlier id `teitelberg.aantje` (versions up to 0.3.0), uninstall it and install `teitelberg.aantje-dev`. Your `aantje.*` settings, with the connections, stay. Saved passwords and keys, the query history, the trusted views, your own SQL templates and other remembered choices do not carry over, because VS Code keeps them per extension id; [Installation](docs/en/installation.md#coming-from-teitelbergaantje) lists them.
 

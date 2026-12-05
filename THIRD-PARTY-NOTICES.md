@@ -636,7 +636,7 @@ Apache License
    limitations under the License.
 ```
 
-## @aws-sdk/client-iam 3.1161.0
+## @aws-sdk/client-iam 3.1181.0
 
 - Licence: Apache-2.0
 - Source: https://github.com/aws/aws-sdk-js-v3.git
@@ -1263,7 +1263,7 @@ Apache License
    limitations under the License.
 ```
 
-## @aws-sdk/client-service-quotas 3.1169.0
+## @aws-sdk/client-service-quotas 3.1181.0
 
 - Licence: Apache-2.0
 - Source: https://github.com/aws/aws-sdk-js-v3.git
@@ -1472,7 +1472,7 @@ Apache License
    limitations under the License.
 ```
 
-## @aws-sdk/client-sts 3.1178.0
+## @aws-sdk/client-sts 3.1181.0
 
 - Licence: Apache-2.0
 - Source: https://github.com/aws/aws-sdk-js-v3.git
@@ -1681,7 +1681,7 @@ Apache License
    limitations under the License.
 ```
 
-## @aws-sdk/core 3.981.2
+## @aws-sdk/core 3.981.3
 
 - Licence: Apache-2.0
 - Source: https://github.com/aws/aws-sdk-js-v3.git
@@ -1890,7 +1890,7 @@ Apache License
    limitations under the License.
 ```
 
-## @aws-sdk/credential-provider-cognito-identity 3.972.84
+## @aws-sdk/credential-provider-cognito-identity 3.972.86
 
 - Licence: Apache-2.0
 - Source: https://github.com/aws/aws-sdk-js-v3.git
@@ -3580,7 +3580,7 @@ Apache License
    limitations under the License.
 ```
 
-## @aws-sdk/credential-providers 3.1161.0
+## @aws-sdk/credential-providers 3.1181.0
 
 - Licence: Apache-2.0
 - Source: https://github.com/aws/aws-sdk-js-v3.git
@@ -4416,7 +4416,7 @@ Apache License
    limitations under the License.
 ```
 
-## @aws-sdk/nested-clients 3.998.5
+## @aws-sdk/nested-clients 3.998.6
 
 - Licence: Apache-2.0
 - Source: https://github.com/aws/aws-sdk-js-v3.git
@@ -4425,7 +4425,7 @@ Apache License
 The package ships no licence file; its package.json declares the licence above.
 ```
 
-## @aws-sdk/rds-signer 3.1161.0
+## @aws-sdk/rds-signer 3.1181.0
 
 - Licence: Apache-2.0
 - Source: https://github.com/aws/aws-sdk-js-v3.git
@@ -4634,7 +4634,7 @@ Apache License
    limitations under the License.
 ```
 
-## @aws-sdk/signature-v4-multi-region 3.996.52
+## @aws-sdk/signature-v4-multi-region 3.996.53
 
 - Licence: Apache-2.0
 - Source: https://github.com/aws/aws-sdk-js-v3.git
@@ -5052,7 +5052,7 @@ Apache License
    limitations under the License.
 ```
 
-## @aws-sdk/xml-builder 3.972.43
+## @aws-sdk/xml-builder 3.972.44
 
 - Licence: Apache-2.0
 - Source: https://github.com/aws/aws-sdk-js-v3.git
@@ -5516,7 +5516,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## @smithy/core 3.41.1
+## @smithy/core 3.42.0
 
 - Licence: Apache-2.0
 - Source: https://github.com/smithy-lang/smithy-typescript.git
@@ -6143,7 +6143,7 @@ Apache License
    limitations under the License.
 ```
 
-## @smithy/signature-v4 5.7.5
+## @smithy/signature-v4 5.7.6
 
 - Licence: Apache-2.0
 - Source: https://github.com/smithy-lang/smithy-typescript.git
@@ -6352,7 +6352,7 @@ Apache License
    limitations under the License.
 ```
 
-## @smithy/types 4.20.0
+## @smithy/types 4.21.0
 
 - Licence: Apache-2.0
 - Source: https://github.com/smithy-lang/smithy-typescript.git
