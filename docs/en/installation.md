@@ -35,7 +35,7 @@ code-server --install-extension teitelberg.aantje-dev
 From a VSIX of your platform, for a machine that reaches no registry or to try a package:
 
 ```bash
-code --install-extension aantje-dev-win32-x64-0.4.0.vsix
+code --install-extension aantje-dev-win32-x64-0.4.1.vsix
 ```
 
 Or open the Extensions view, choose `...` (Views and More Actions), then **Install from VSIX...**, and select the file. Reload the window afterwards. Installing a newer VSIX over an older one updates it; `code --uninstall-extension teitelberg.aantje-dev` removes it.
@@ -43,7 +43,7 @@ Or open the Extensions view, choose `...` (Views and More Actions), then **Insta
 code-server:
 
 ```bash
-code-server --install-extension aantje-dev-linux-x64-0.4.0.vsix
+code-server --install-extension aantje-dev-linux-x64-0.4.1.vsix
 ```
 
 Add `--extensions-dir <dir>` for a non-default extensions directory. Run the command as the user that runs code-server. Reload the browser tab afterwards. In a container the extension is gone when the container is re-created, so install it while you build the image.
