@@ -196,12 +196,14 @@ async function judge(
       definition.kind === 'statement'
         ? `The statement is not run: ${reason}. open_sql hands a statement to the user, who can run it in the SQL editor.`
         : `The statement may bind the ${definition.kind} ${JSON.stringify(definition.name)} of "${catalog.profile.name}", which is not run: ${reason}. open_sql hands a statement to the user, who can run it in the SQL editor.`,
+      'refused',
     );
   }
   // The plan of EXPLAIN names the columns of a file after its lines (`read_csv(f, skip = 3)`), which is a value of the data.
   if (withoutRows && files.size > 0) {
     throw new ToolError(
       `The statement is not run: it reads a file (${[...files].map((name) => JSON.stringify(name.slice(0, 80))).join(', ')}), and while aantje.mcp.maxRows is 0 the plan of a statement that reads a file would show lines of it. open_sql hands a statement to the user, who can run it in the SQL editor.`,
+      'refused',
     );
   }
   // The last read of the check (`catalogKeepsSnapshot`): an expiry between the first read, where DuckLake loads the catalog
@@ -231,6 +233,7 @@ async function guardViews(
   const untrusted = (): ToolError =>
     new ToolError(
       `The statement may bind a view of "${catalog.profile.name}", and the user did not trust the views of this connection in VS Code. Without that trust aantje binds no view.`,
+      'refused',
     );
   const guard: Judge = async (session, within) => {
     if (
@@ -284,7 +287,7 @@ async function runIn(
           `The statement ran longer than aantje.queryTimeoutSeconds (${Math.round(limit / 1000)} s) and was stopped.`,
         )
       : options.signal.aborted
-        ? new ToolError('The call was cancelled; the statement was stopped.')
+        ? new ToolError('The call was cancelled; the statement was stopped.', 'cancelled')
         : undefined;
   try {
     return await env.sessions.use(catalog.profile, signal, async (session) => {
@@ -402,6 +405,7 @@ function refuseWithoutRows(env: ExecuteEnv): void {
   if (env.sampleRows() <= 0) {
     throw new ToolError(
       'aantje does not run this statement: the setting aantje.mcp.maxRows is 0, and the counts and errors of a statement that runs answer questions about the values of the data. explain gives the plan without running it.',
+      'refused',
     );
   }
 }
@@ -472,7 +476,7 @@ export type SessionTarget = OpenCatalog | { readonly profile: ModuleConnectionRe
 export async function sampleRows(env: ExecuteEnv, catalog: OpenCatalog, text: string, signal: AbortSignal) {
   const limit = env.sampleRows();
   if (limit <= 0) {
-    throw new ToolError('aantje returns no rows: the setting aantje.mcp.maxRows is 0.');
+    throw new ToolError('aantje returns no rows: the setting aantje.mcp.maxRows is 0.', 'refused');
   }
   return readRows(env, catalog, text, limit, signal);
 }

@@ -1,24 +1,39 @@
-// The questions of the SQL editor before a run changes the lake: an UPDATE or DELETE without WHERE, and the commit
-// message of the snapshots. They guard against mistakes and record why; what a user may change is decided by the
-// catalog database and the storage. The session asks them through the hooks of `RunOptions`, so a read-only session
-// and a run of the MCP tools never get here.
+// The questions of the SQL editor before a run changes the lake: an UPDATE or DELETE without WHERE, a TRUNCATE or a
+// DROP of a table, view, macro or schema, and the commit message of the snapshots. They guard against mistakes and
+// record why; what a user may change is decided by the catalog database and the storage. The session asks them through
+// the hooks of `RunOptions`, so a read-only session and a run of the MCP tools never get here.
+import { quoteLiteral } from '../catalog/ddl';
 import { commitAuthorOf } from './commit-message';
 import type { RunOptions, SqlSession } from './session';
-import type { UnfilteredWrite } from './statement-kind';
+import type { DroppedKind, UnfilteredWrite } from './statement-kind';
 
-/** An UPDATE or DELETE without WHERE as the question shows it. */
-export interface UnfilteredQuestion extends UnfilteredWrite {
-  /** The rows of its table, undefined when the count took too long. */
-  readonly rows: number | undefined;
+/** What a dropped schema holds, counted in the session. */
+export interface SchemaContents {
+  readonly tables: number;
+  readonly views: number;
+  readonly macros: number;
+}
+
+/** What the question shows of a statement that hits every row or drops an object. */
+export type UnfilteredQuestion = UnfilteredWrite & {
+  /** The rows of its table (UPDATE, DELETE, TRUNCATE, DROP TABLE), undefined when the count took too long. */
+  readonly rows?: number | undefined;
+  /** What a dropped schema holds, undefined when the count took too long. */
+  readonly contents?: SchemaContents | undefined;
+  /**
+   * Whether what it hits is in a DuckLake catalog, whose snapshots keep the way back; false for another catalog (an
+   * attached database, a temporary table, the tables of a module), undefined when a lookup took too long.
+   */
+  readonly lake?: boolean | undefined;
   /** The statements of the run that ran before it. */
   readonly ran: number;
-}
+};
 
 /** `session`: run it and every further one of this session without asking. */
 export type UnfilteredAnswer = 'run' | 'session' | 'cancel';
 
 export interface GuardUi {
-  /** The modal question before an UPDATE or DELETE without WHERE; without it, nothing is asked. */
+  /** The modal question before an UPDATE or DELETE without WHERE, a TRUNCATE or a DROP; without it, nothing is asked. */
   confirmUnfilteredWrite?(question: UnfilteredQuestion): Promise<UnfilteredAnswer>;
   /**
    * The commit message of a run, empty by default, with the last messages of the connection to pick from: the text
@@ -89,11 +104,13 @@ function unfilteredGuard({
   if (!settings.confirmUnfilteredWrites || !ui.confirmUnfilteredWrite) return {};
   const ask = ui.confirmUnfilteredWrite.bind(ui);
   return {
-    confirmUnfiltered: async (write, count) => {
+    confirmUnfiltered: async (write, look) => {
       if (confirmed.value) return true;
-      const rows = await count();
+      const scope = await scopeOf(write, look);
+      // A DROP ... IF EXISTS of an object that is not there drops nothing.
+      if (scope === undefined) return true;
       if (control.signal.aborted) return false;
-      const answer = await ask({ ...write, rows });
+      const answer = await ask({ ...write, ...scope });
       if (answer === 'session') confirmed.value = true;
       if (answer === 'cancel') control.abort();
       return answer !== 'cancel';
@@ -124,4 +141,126 @@ function commitMessageGuard({
       return { author: commitAuthorOf(settings.commitAuthor, profile), message };
     },
   };
+}
+
+/** A query of the question, run in the session of the statements: its rows, or undefined when it failed or took too long. */
+type Look = (sql: string) => Promise<readonly (readonly unknown[])[] | undefined>;
+
+type Scope = Pick<UnfilteredQuestion, 'rows' | 'contents' | 'lake'>;
+
+/**
+ * What the statement hits, asked of DuckDB in the session, so inside its transaction: the rows of the table, or what a
+ * schema holds. Undefined for a DROP ... IF EXISTS of an object that the catalog does not have. A lookup that gives
+ * nothing ends the lookups, since one that took too long may still run: the question then goes without the number.
+ */
+async function scopeOf(write: UnfilteredWrite, look: Look): Promise<Scope | undefined> {
+  const scope = await reachOf(write, look);
+  if (scope === undefined) return undefined;
+  const stalled =
+    ('rows' in scope && scope.rows === undefined) || ('contents' in scope && scope.contents === undefined);
+  return stalled ? scope : { ...scope, lake: await lakeOf(write, look) };
+}
+
+// The rows of the table or what the schema holds; undefined for a DROP ... IF EXISTS of what is not there.
+async function reachOf(write: UnfilteredWrite, look: Look): Promise<Scope | undefined> {
+  if (write.keyword !== 'DROP') return { rows: await countOf(write.target, look) };
+  if (write.object === 'SCHEMA') {
+    const found = (await look(contentsQuery(write.parts)))?.[0]?.map(Number);
+    if (!found) return { contents: undefined };
+    const [schemas = 1, tables = 0, views = 0, macros = 0] = found;
+    return write.ifExists && schemas === 0 ? undefined : { contents: { tables, views, macros } };
+  }
+  if (write.ifExists) {
+    const found = await look(existsQuery(write.object, write.parts));
+    if (found === undefined) return write.object === 'TABLE' ? { rows: undefined } : {};
+    // The count of a table that is not there would fail and abort an open transaction.
+    if (Number(found[0]?.[0]) === 0) return undefined;
+  }
+  return write.object === 'TABLE' ? { rows: await countOf(write.target, look) } : {};
+}
+
+async function countOf(target: string, look: Look): Promise<number | undefined> {
+  const value = (await look(`SELECT count(*) FROM ${target}`))?.[0]?.[0];
+  return value === undefined ? undefined : Number(value);
+}
+
+// Names compare as DuckDB does, A to Z in either case; `lower` folds other letters too, which can only find more.
+const sameName = (column: string, name: string): string => `lower(${column}) = lower(${quoteLiteral(name)})`;
+
+// The catalog function and its column of names, for each kind of object that a DROP names.
+const LISTS: Readonly<Record<Exclude<DroppedKind, 'SCHEMA'>, readonly [string, string]>> = {
+  TABLE: ['duckdb_tables() WHERE true', 'table_name'],
+  VIEW: ['duckdb_views() WHERE NOT internal', 'view_name'],
+  MACRO: ["duckdb_functions() WHERE function_type = 'macro' AND NOT internal", 'function_name'],
+  FUNCTION: ["duckdb_functions() WHERE function_type = 'macro' AND NOT internal", 'function_name'],
+  'MACRO TABLE': ["duckdb_functions() WHERE function_type = 'table_macro' AND NOT internal", 'function_name'],
+};
+
+/**
+ * Counts the objects of the kind and name in any catalog of the session. A name without a schema or catalog is looked
+ * for everywhere and one of two parts in a schema or catalog of that name, so that the lookup finds rather more than
+ * DuckDB would drop: the question is asked once too often rather than once too few.
+ */
+function existsQuery(object: keyof typeof LISTS, parts: readonly string[]): string {
+  const [list, column] = LISTS[object];
+  return `SELECT count(*) FROM ${list} AND ${objectConditions(column, parts).join(' AND ')}`;
+}
+
+// The conditions on the name of an object, as `existsQuery` describes them.
+function objectConditions(column: string, parts: readonly string[]): string[] {
+  const [name = '', schema, catalog] = parts.toReversed();
+  const conditions = [sameName(column, name)];
+  if (catalog !== undefined) conditions.push(sameName('database_name', catalog));
+  if (schema !== undefined) {
+    conditions.push(
+      catalog === undefined
+        ? `(${sameName('schema_name', schema)} OR ${sameName('database_name', schema)})`
+        : sameName('schema_name', schema),
+    );
+  }
+  return conditions;
+}
+
+/**
+ * Whether every object that the lookup of `existsQuery` finds (a schema: its catalog) is in a DuckLake catalog, as
+ * DuckDB names the type of each attached database; undefined when the lookup gave nothing.
+ */
+async function lakeOf(write: UnfilteredWrite, look: Look): Promise<boolean | undefined> {
+  const found = (await look(lakeQuery(write)))?.[0];
+  if (!found) return undefined;
+  const [inLakes = 0, all = 0] = found.map(Number);
+  return all > 0 && inLakes === all;
+}
+
+function lakeQuery(write: UnfilteredWrite): string {
+  const counts = "count(*) FILTER (WHERE d.type = 'ducklake'), count(*)";
+  const object = write.keyword === 'DROP' ? write.object : 'TABLE';
+  if (object === 'SCHEMA') {
+    const [, catalog] = write.parts.toReversed();
+    const which =
+      catalog === undefined ? 'database_name = current_database()' : sameName('database_name', catalog);
+    return `SELECT ${counts} FROM duckdb_databases() d WHERE ${which}`;
+  }
+  const [list, column] = LISTS[object];
+  const names = objectConditions(column, write.parts).join(' AND ');
+  return `SELECT ${counts} FROM (SELECT DISTINCT database_name FROM ${list} AND ${names}) o JOIN duckdb_databases() d USING (database_name)`;
+}
+
+/**
+ * Whether the schema exists, and its tables, views and macros (a macro with overloads once). A schema without a catalog
+ * is one of the current catalog, as DuckDB drops it.
+ */
+function contentsQuery(parts: readonly string[]): string {
+  const [schema = '', catalog] = parts.toReversed();
+  const inSchema = `${sameName('schema_name', schema)} AND ${catalog === undefined ? 'database_name = current_database()' : sameName('database_name', catalog)}`;
+  const count = (from: string, what = 'count(*)'): string => `(SELECT ${what} FROM ${from} AND ${inSchema})`;
+  return `SELECT ${[
+    count('duckdb_schemas() WHERE true'),
+    count('duckdb_tables() WHERE true'),
+    count('duckdb_views() WHERE NOT internal'),
+    count(
+      "duckdb_functions() WHERE function_type IN ('macro', 'table_macro') AND NOT internal",
+      'count(DISTINCT function_name)',
+    ),
+  ].join(', ')}`;
 }

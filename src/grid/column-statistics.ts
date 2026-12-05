@@ -5,11 +5,12 @@
 // nothing over the rows. Every name and value is written as text, the histograms as SVG elements.
 import { el } from '../shell/dom';
 import type { Shape } from '../shell/svg-icon';
-import { count } from '../shell/numbers';
+import { approximateCount, count, groupedPlural } from '../shell/numbers';
 import type { GridColumn } from '../data/types';
-import { coverLine, cutNotice, facts, summaryMarkdown } from './column-summary';
-import type { Bin, ColumnStats, ColumnSummary, SummaryState } from './column-summary';
+import { coverLine, cutNotice, facts, summaryMarkdown, TOP_VALUES, valueShares } from './column-summary';
+import type { Bin, ColumnStats, ColumnSummary, SummaryState, ValueShare } from './column-summary';
 import type { HostPort } from './grid-view';
+import { binFilter, valueFilter } from './model';
 import { toolIconButton } from './render';
 
 /** What the statistics ask of their grid and of the extension. */
@@ -23,6 +24,8 @@ export interface StatisticsHooks {
   readonly cut?: number;
   /** A grid of changes has the column of the marks after the row numbers (#161); the row of statistics skips it too. */
   readonly marks?: boolean;
+  /** Sets the filter of a column, for a click on one of its values; a grid without filters has none. */
+  readonly filter?: (column: number, text: string) => void;
 }
 
 export interface ColumnStatistics {
@@ -55,38 +58,198 @@ const STATISTICS_ICON: readonly Shape[] = [
   ['rect', { x: '10.5', y: '6.5', width: '3', height: '8' }],
 ];
 
-/** The bars of a histogram as an inline picture; each bar has its bound and count as a title. */
-function histogramPicture(bins: readonly Bin[]): SVGSVGElement {
+/** Sets the filter of the column of a picture; undefined in a grid without filters. */
+type Pick = ((text: string) => void) | undefined;
+
+/**
+ * One bar for each count, as tall as its share of the largest; `titled` gives each its title, `decorate` may make it a
+ * control.
+ */
+function barsSvg(
+  counts: readonly number[],
+  label: string,
+  titled: (index: number) => string,
+  decorate: (rect: SVGRectElement, index: number) => void = () => undefined,
+): SVGSVGElement {
   const svg = document.createElementNS(SVG, 'svg');
-  const most = Math.max(1, ...bins.map((bin) => bin.count));
+  const most = Math.max(1, ...counts);
   svg.setAttribute('class', 'spark');
-  svg.setAttribute('viewBox', `0 0 ${bins.length * 10} ${BAR_HEIGHT}`);
+  svg.setAttribute('viewBox', `0 0 ${counts.length * 10} ${BAR_HEIGHT}`);
   svg.setAttribute('preserveAspectRatio', 'none');
   svg.setAttribute('role', 'img');
-  svg.setAttribute('aria-label', `Histogram of ${bins.length} bars`);
-  bins.forEach((bin, index) => {
-    const height = bin.count === 0 ? 0 : Math.max(1, (bin.count / most) * BAR_HEIGHT);
+  svg.setAttribute('aria-label', label);
+  counts.forEach((held, index) => {
+    const height = held === 0 ? 0 : Math.max(1, (held / most) * BAR_HEIGHT);
     const rect = document.createElementNS(SVG, 'rect');
     rect.setAttribute('x', String(index * 10 + 1));
     rect.setAttribute('width', '8');
     rect.setAttribute('y', String(BAR_HEIGHT - height));
     rect.setAttribute('height', String(height));
     const title = document.createElementNS(SVG, 'title');
-    title.textContent = `up to ${bin.upper}: ${count(bin.count)} rows`;
+    title.textContent = titled(index);
     rect.append(title);
+    decorate(rect, index);
     svg.append(rect);
   });
   return svg;
 }
 
 /**
- * The cell of a column: the histogram, or as much empty space, so that the lines of all columns line up; then a line
- * for each figure, the label first, the value cut in the width of the column.
+ * The bars of a histogram as an inline picture; each bar has its bound and count as a title. A bar with rows of a
+ * number, date or time is a control that filters its column by the range of the bar; the lengths of a list are not.
  */
-function statisticsCell(stats: ColumnStats | undefined, rows: number): HTMLTableCellElement {
+function histogramPicture(stats: ColumnStats, pick: Pick): SVGSVGElement {
+  const bins: readonly Bin[] = stats.histogram ?? [];
+  const unit = stats.role === 'list' ? ' elements' : '';
+  const title = (index: number): string =>
+    `up to ${bins[index]?.upper ?? ''}${unit}: ${count(bins[index]?.count ?? 0)} rows`;
+  const uppers = bins.map((bin) => bin.upper);
+  return barsSvg(
+    bins.map((bin) => bin.count),
+    `Histogram of ${bins.length} bars`,
+    title,
+    (rect, index) => {
+      if (!pick || stats.role === 'list' || (bins[index]?.count ?? 0) === 0) return;
+      rect.setAttribute('class', 'pick');
+      bindPick(rect, binFilter(uppers, index, stats.type), title(index), pick);
+    },
+  );
+}
+
+/** What a part says in its tooltip: `Wien: 8,642 rows (17%)`. */
+const partTitle = (part: ValueShare): string =>
+  `${part.label}: ${groupedPlural(part.count, 'row')} (${part.share})`;
+
+/** The filter that a click on a part sets: its exact value, or NULL; none for the other values or without filters. */
+function filterOf(part: ValueShare, pick: Pick): string | undefined {
+  if (!pick || part.kind === 'other') return undefined;
+  return part.kind === 'nulls' ? 'NULL' : valueFilter(part.label, part.cut === true);
+}
+
+/**
+ * Makes an element a control that sets the filter of its column, by click or by Enter and Space; the caller gives it
+ * the class `pick`.
+ */
+function bindPick(element: Element, filter: string, label: string, pick: (text: string) => void): void {
+  element.setAttribute('tabindex', '0');
+  element.setAttribute('role', 'button');
+  element.setAttribute('aria-label', `Filter by ${label}`);
+  element.addEventListener('click', () => pick(filter));
+  element.addEventListener('keydown', (event) => {
+    const key = (event as KeyboardEvent).key;
+    if (key !== 'Enter' && key !== ' ') return;
+    event.preventDefault();
+    pick(filter);
+  });
+}
+
+/** An element of a picture for a part: with the class `pick` and its control when a click on it filters. */
+function partElement(
+  tag: 'span',
+  className: string,
+  part: ValueShare,
+  pick: Pick,
+  text?: string,
+): HTMLElement {
+  const filter = filterOf(part, pick);
+  const made = el(tag, filter === undefined ? className : `${className} pick`.trim(), text);
+  made.title = partTitle(part);
+  if (filter !== undefined && pick) bindPick(made, filter, partTitle(part), pick);
+  return made;
+}
+
+/** One bar per value, in the order of the values: a number, date or time of few values. */
+function barsPicture(stats: ColumnStats, rows: number, pick: Pick): SVGSVGElement {
+  const parts = valueShares(stats, rows);
+  return barsSvg(
+    parts.map((part) => part.count),
+    `${parts.length} values`,
+    (index) => {
+      const part = parts[index];
+      return part ? partTitle(part) : '';
+    },
+    (rect, index) => {
+      const part = parts[index];
+      const filter = part && filterOf(part, pick);
+      if (part && filter !== undefined && pick) {
+        // An SVG element has no writable className.
+        rect.setAttribute('class', 'pick');
+        bindPick(rect, filter, partTitle(part), pick);
+      }
+    },
+  );
+}
+
+/**
+ * One bar split by the values, the other values and the NULLs, as wide as their shares of the rows, and below it the
+ * most frequent values with their shares in one line: few texts, an ENUM, a boolean, a column of one value.
+ */
+function sharesPicture(stats: ColumnStats, rows: number, pick: Pick): HTMLElement {
+  const parts = valueShares(stats, rows);
+  const box = el('div', 'spark shares');
+  box.setAttribute('role', 'group');
+  box.setAttribute('aria-label', parts.map((part) => `${part.label} ${part.share}`).join(', '));
+  const bar = el('div', 'share-bar');
+  parts.forEach((part, index) => {
+    const kind = part.kind === 'value' ? (index % 2 === 0 ? 'value' : 'value alt') : part.kind;
+    const segment = partElement('span', kind, part, pick);
+    segment.style.flexGrow = String(part.count);
+    bar.append(segment);
+  });
+  const caption = el('div', 'share-caption');
+  parts
+    .filter((part) => part.kind === 'value')
+    .slice(0, TOP_VALUES)
+    .forEach((part, index) => {
+      if (index > 0) caption.append(' · ');
+      const named = partElement('span', 'named', part, pick, part.label);
+      named.append(el('span', 'share', ` ${part.share}`));
+      caption.append(named);
+    });
+  box.append(bar, caption);
+  return box;
+}
+
+/** The count of the distinct values, large: `1,439 distinct`, `50,000 unique` when every value differs. */
+function distinctPicture(stats: ColumnStats, rows: number): HTMLElement {
+  const distinct = stats.distinct ?? 0;
+  const unique = stats.estimated !== true && distinct === rows - stats.nulls;
+  const box = el('div', 'spark distinct');
+  box.append(
+    el('strong', undefined, approximateCount(distinct, stats.estimated)),
+    el('span', undefined, unique ? 'unique' : 'distinct'),
+  );
+  box.title = unique
+    ? `Every one of the ${count(distinct)} values differs from the others`
+    : `${approximateCount(distinct, stats.estimated)} distinct values`;
+  return box;
+}
+
+/** The picture of a column, as the extension chose it; as much empty space without one, so that the lines line up. */
+function pictureOf(stats: ColumnStats | undefined, rows: number, pick: Pick): Element {
+  switch (stats?.picture) {
+    case 'histogram':
+      return histogramPicture(stats, pick);
+    case 'bars':
+      return barsPicture(stats, rows, pick);
+    case 'shares':
+      return sharesPicture(stats, rows, pick);
+    case 'distinct':
+      return distinctPicture(stats, rows);
+    case 'empty':
+      return el('div', 'spark empty', 'No values');
+    case undefined:
+      return el('div', 'spark');
+  }
+}
+
+/**
+ * The cell of a column: its picture, or as much empty space, so that the lines of all columns line up; then a line for
+ * each figure, the label first, the value cut in the width of the column.
+ */
+function statisticsCell(stats: ColumnStats | undefined, rows: number, pick: Pick): HTMLTableCellElement {
   const cell = el('td', 'stat');
-  const bins = stats?.histogram ?? [];
-  cell.append(bins.length > 0 ? histogramPicture(bins) : el('div', 'spark'));
+  cell.append(pictureOf(stats, rows, pick));
   const list = el('dl', 'facts');
   for (const { label, value } of stats ? facts(stats, rows) : []) {
     list.append(el('dt', undefined, label), el('dd', 'cut', value));
@@ -170,7 +333,13 @@ export function columnStatistics(host: HostPort, hooks: StatisticsHooks): Column
       row.replaceChildren(
         el('td', 'rn'),
         ...(hooks.marks === true ? [el('td', 'mk')] : []),
-        ...hooks.columns.map((_, index) => statisticsCell(summary.columns[index], summary.cover.rows)),
+        ...hooks.columns.map((_, index) =>
+          statisticsCell(
+            summary.columns[index],
+            summary.cover.rows,
+            hooks.filter && ((text) => hooks.filter?.(index, text)),
+          ),
+        ),
       );
     }
     hooks.changed();

@@ -78,13 +78,13 @@ export interface RunOptions {
    */
   readonly parameters?: RunParameters;
   /**
-   * Asked before an UPDATE or DELETE without WHERE (`unfilteredWrite`) runs; `ran` statements of the script ran before
-   * it. `count` counts the rows of its table in this session, so inside its transaction; it gives undefined when that
-   * takes longer than a few seconds. False cancels the run there.
+   * Asked before an UPDATE or DELETE without WHERE, a TRUNCATE or a DROP (`unfilteredWrite`) runs; `ran` statements of
+   * the script ran before it. `look` runs a query in this session, so inside its transaction, and gives its rows, or
+   * undefined when it fails or takes longer than a few seconds. False cancels the run there.
    */
   readonly confirmUnfiltered?: (
     write: UnfilteredWrite & { readonly ran: number },
-    count: () => Promise<number | undefined>,
+    look: (sql: string) => Promise<readonly (readonly unknown[])[] | undefined>,
   ) => Promise<boolean>;
   /**
    * Asked once before the first statement when the run commits a change (`commitsChange`): the message of its
@@ -203,7 +203,7 @@ interface Limits {
 /** What a run of `execute` reads besides the script. */
 type RunPlan = Limits & Pick<RunOptions, 'confirmUnfiltered' | 'commitMessage'>;
 
-// How long the count of the rows that an UPDATE or DELETE without WHERE hits may take before the question goes without.
+// How long a query of the question before an UPDATE, DELETE, TRUNCATE or DROP may take before the question goes without.
 const COUNT_WAIT_MS = 3000;
 
 const BUSY = 'Another script is still running in this session. Wait for it or cancel it.';
@@ -319,7 +319,7 @@ export class LiveSession implements SqlSession {
   private cancelRequested = false;
   private statementRunning = false;
   private stopInterrupt: (() => void) | undefined;
-  // The count of `countRows` that runs on after its wait, inside a transaction; the next statement waits for it.
+  // The query of `lookUp` that runs on after its wait, inside a transaction; the next statement waits for it.
   private counting: Promise<unknown> | undefined;
   // A statement that may change the catalog ran in the open transaction.
   private transactionChanged = false;
@@ -537,7 +537,7 @@ export class LiveSession implements SqlSession {
     return answer ?? null;
   }
 
-  // An UPDATE or DELETE without WHERE runs only when `confirm` says so; it waits for a count that ran on.
+  // A statement that hits every row or drops an object runs only when `confirm` says so; it waits for a query that ran on.
   private async confirmed(
     statement: Planned,
     index: number,
@@ -545,23 +545,23 @@ export class LiveSession implements SqlSession {
   ): Promise<boolean> {
     const write = confirm && unfilteredWrite(statement.tokens);
     if (!write) return true;
-    const go = await confirm({ ...write, ran: index }, () => this.countRows(write.target));
+    const go = await confirm({ ...write, ran: index }, (sql) => this.lookUp(sql));
     await this.counting;
     this.counting = undefined;
     return go && !this.cancelRequested;
   }
 
   /**
-   * The rows of a table, counted on the connection of the statements, so inside their transaction; undefined when the
-   * count fails or takes longer than `COUNT_WAIT_MS`. Outside a transaction it is interrupted then; inside one an
+   * The rows of a query of the question, run on the connection of the statements, so inside their transaction; undefined
+   * when it fails or takes longer than `COUNT_WAIT_MS`. Outside a transaction it is interrupted then; inside one an
    * interrupt would abort the transaction, so it runs on, also after a Cancel, and the statement waits for it.
    */
-  private async countRows(target: string): Promise<number | undefined> {
+  private async lookUp(sql: string): Promise<unknown[][] | undefined> {
     this.statementRunning = this.inTransaction === 'none';
     const counting = this.connection
-      .runAndReadAll(`SELECT count(*) FROM ${target}`)
+      .runAndReadAll(sql)
       .then(
-        (reader) => Number(reader.getRowsJson()[0]?.[0]),
+        (reader) => reader.getRowsJson(),
         () => undefined,
       )
       .finally(() => {

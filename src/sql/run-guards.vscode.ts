@@ -60,16 +60,49 @@ function askCommitMessage(recent: readonly string[]): Promise<string | undefined
   });
 }
 
-function unfilteredMessage({ keyword, target, rows }: UnfilteredQuestion): string {
+function unfilteredMessage(question: UnfilteredQuestion): string {
+  if (question.keyword === 'DROP') return dropMessage(question);
+  const { keyword, target, rows } = question;
   const hit = rows === undefined ? 'all rows' : `all ${groupedPlural(rows, 'row')}`;
+  if (keyword === 'TRUNCATE') return `TRUNCATE removes ${hit} of ${target}.`;
   return `${keyword} without WHERE ${keyword === 'DELETE' ? 'removes' : 'changes'} ${hit} of ${target}.`;
 }
 
-function unfilteredDetail({ ran }: UnfilteredQuestion): string {
-  return [
-    ran > 0 ? `${plural(ran, 'statement')} of this run ran before it.` : undefined,
-    'DuckLake keeps the old snapshot: Restore Table to Snapshot... brings the rows back until the snapshot is expired.',
-  ]
+function dropMessage(question: UnfilteredQuestion & { readonly keyword: 'DROP' }): string {
+  const { object, target, rows, contents } = question;
+  const drops = `DROP ${object} drops ${target}`;
+  if (object === 'TABLE') {
+    return `${drops} with ${rows === undefined ? 'all its rows' : `its ${groupedPlural(rows, 'row')}`}.`;
+  }
+  if (object !== 'SCHEMA') return `${drops}.`;
+  if (!contents) return `${drops} with all that it holds.`;
+  const counts = [
+    [contents.tables, 'table'],
+    [contents.views, 'view'],
+    [contents.macros, 'macro'],
+  ] as const;
+  const held = counts.filter(([value]) => value > 0).map(([value, one]) => groupedPlural(value, one));
+  if (held.length === 0) return `${drops}, which is empty.`;
+  const last = held.pop() ?? '';
+  return `${drops}, which holds ${held.length === 0 ? last : `${held.join(', ')} and ${last}`}.`;
+}
+
+// The way back that DuckLake keeps, until the snapshot before the statement is expired. Another catalog (an attached
+// database, a temporary table, the tables of a module) keeps none, and the question names none.
+function wayBack(question: UnfilteredQuestion): string | undefined {
+  if (question.lake !== true) return undefined;
+  if (question.keyword !== 'DROP') {
+    return 'DuckLake keeps the old snapshot: Restore Table to Snapshot... brings the rows back until the snapshot is expired.';
+  }
+  if (question.object === 'SCHEMA') {
+    return 'DuckLake keeps the old snapshot: what the schema holds can be read at it with AT (VERSION => n) until the snapshot is expired, but no command of aantje creates a dropped schema again.';
+  }
+  return 'DuckLake keeps the old snapshot: Restore Dropped Object... on its schema creates it again until the snapshot is expired.';
+}
+
+function unfilteredDetail(question: UnfilteredQuestion): string {
+  const { ran } = question;
+  return [ran > 0 ? `${plural(ran, 'statement')} of this run ran before it.` : undefined, wayBack(question)]
     .filter((line) => line !== undefined)
     .join('\n\n');
 }

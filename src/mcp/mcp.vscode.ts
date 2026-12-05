@@ -19,6 +19,7 @@ import type { IcebergStatuses } from '../iceberg/service';
 import type { IcebergTargetStore } from '../iceberg/store';
 import { REQUEST_SYNC } from '../iceberg/sync-request';
 import type { RequestedSync } from '../iceberg/sync-request';
+import type { CatalogTree } from '../tree/model';
 import { whenShown } from '../tree/shown';
 import type { ShownView } from '../tree/shown';
 import { messageOf } from '../errors';
@@ -31,6 +32,9 @@ import {
 } from './discovery';
 import { createExecuteTools } from './execute.vscode';
 import type { ExecuteCore, ExecuteShared } from './execute.vscode';
+import { toolHistory } from './history';
+import type { McpHistory } from './history';
+import { registerMcpHistory } from './history.vscode';
 import { startMcpServer } from './server';
 import type { RunningMcpServer } from './server';
 import { optionalConnections } from '../optional/connections';
@@ -59,7 +63,9 @@ const LEFTOVER_PROBE_MS = 3000;
 /** What the server reads of aantje: the profiles of the store, the explorer's readers, and data access. */
 export interface McpCore extends ExecuteCore {
   readonly store: { list(): readonly ConnectionProfile[]; get(id: string): ConnectionProfile | undefined };
-  readonly catalogTree: ExecuteCore['catalogTree'];
+  readonly catalogTree: ExecuteCore['catalogTree'] & Pick<CatalogTree, 'reread'>;
+  /** The MCP Query History: the tool calls per connection. */
+  readonly mcpHistory: McpHistory;
   /** Data access that never asks for a sign-in: a tool call must not open a dialog. */
   readonly quietAccess: DataAccessFactory;
   readonly iceberg: {
@@ -163,7 +169,8 @@ export function registerMcpServer(
 ): vscode.Disposable[] {
   const { logger, register, view } = shared;
   const execute = createExecuteTools(core, shared);
-  const catalog = { ...catalogEnv(core, shared), execute: execute.env };
+  const base = catalogEnv(core, shared);
+  const catalog = { ...base, execute: execute.env, history: toolHistory(core.mcpHistory, base) };
   const folder = join(context.globalStorageUri.fsPath, 'mcp');
   const bridge = join(folder, BRIDGE_FILE);
   const declared = (context.extension.packageJSON as { version?: unknown }).version;
@@ -312,6 +319,7 @@ export function registerMcpServer(
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => enqueue(writeEntry)),
     register('aantje.addMcpServerToClaudeCode', addToClaudeCode),
+    ...registerMcpHistory({ history: core.mcpHistory, tree: core.catalogTree, register }),
     changed,
     execute,
     { dispose: () => enqueue(stop) },

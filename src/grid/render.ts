@@ -40,7 +40,24 @@ interface HeaderHandlers {
   readonly onFilter: (text: string) => void;
 }
 
-/** Header with a sort button and a filter box. */
+// An X of two lines: empties a filter box.
+const CLEAR_ICON: readonly Shape[] = [['path', { d: 'M4.5 4.5l7 7M11.5 4.5l-7 7' }]];
+
+/** The X at the right end of a filter box or the search box, which empties it; hidden while the box is empty. */
+export function clearButton(title: string, label: string, empty: boolean): HTMLButtonElement {
+  const clear = el('button', 'clear-filter');
+  clear.type = 'button';
+  clear.title = title;
+  clear.setAttribute('aria-label', label);
+  clear.append(svgIcon(CLEAR_ICON));
+  clear.hidden = empty;
+  return clear;
+}
+
+/**
+ * Header with a sort button and a filter box; an X at the right end of the box empties it, shown while the box has
+ * text.
+ */
 export function sortableHeader(
   column: GridData['columns'][number],
   mark: HTMLElement,
@@ -53,12 +70,86 @@ export function sortableHeader(
   const input = el('input');
   input.placeholder = 'filter';
   input.value = filter;
-  input.title = 'Text to find in this column. NULL shows the NULL cells, !NULL the others.';
+  input.title =
+    'Text to find in this column. =text finds exactly that text, NULL the NULL cells, !NULL the others.';
   input.setAttribute('aria-label', `Filter ${column.name}`);
-  input.addEventListener('input', () => handlers.onFilter(input.value));
+  const clear = clearButton('Clear filter', `Clear the filter of ${column.name}`, filter === '');
+  input.addEventListener('input', () => {
+    clear.hidden = input.value === '';
+    handlers.onFilter(input.value);
+  });
+  clear.addEventListener('click', () => {
+    input.value = '';
+    clear.hidden = true;
+    handlers.onFilter('');
+    input.focus();
+  });
+  const box = el('div', 'filter');
+  box.append(input, clear);
   const header = el('th');
-  header.append(sorter, input);
+  header.append(sorter, box);
   return header;
+}
+
+/**
+ * Writes a filter into the box of a header that `sortableHeader` made (its second child holds the box and the X); a plain
+ * header has none.
+ */
+export function setFilterBox(header: HTMLTableCellElement | undefined, text: string): void {
+  const box = header?.children[1];
+  const input = box?.children[0] as HTMLInputElement | undefined;
+  const clear = box?.children[1] as HTMLButtonElement | undefined;
+  if (input) input.value = text;
+  if (clear) clear.hidden = text === '';
+}
+
+/** Where a text holds the text of the search box: from the first index up to but not including the second. */
+type Hits = (text: string) => readonly (readonly [number, number])[];
+
+/** What a data row needs besides its values. */
+export interface RowDrawing {
+  /** The index of the row in the data, for its kind and its changed cells: the search hides rows of a change grid. */
+  readonly origin?: number;
+  /** The hits of the search box in the text of a cell, which the cell highlights. */
+  readonly hits?: Hits;
+}
+
+/** The text of a cell with its hits in `mark` elements; still text, never markup. */
+function highlighted(text: string, hits: readonly (readonly [number, number])[]): (string | HTMLElement)[] {
+  const pieces: (string | HTMLElement)[] = [];
+  let at = 0;
+  for (const [start, end] of hits) {
+    if (start > at) pieces.push(text.slice(at, start));
+    pieces.push(el('mark', 'hit', text.slice(start, end)));
+    at = end;
+  }
+  if (at < text.length) pieces.push(text.slice(at));
+  return pieces;
+}
+
+/** One data cell; `changed` is the tooltip of a cell that an update changed. */
+function dataCell(
+  value: GridValue,
+  kind: GridData['columns'][number]['kind'],
+  changed: string | undefined,
+  hits: Hits | undefined,
+): HTMLTableCellElement {
+  const { text, isNull, label } = cellDisplay(value, kind);
+  const cell = el('td');
+  // A NULL is no text that the search finds.
+  cell.append(...highlighted(text, isNull || !hits ? [] : hits(text)));
+  cell.tabIndex = -1;
+  cell.classList.toggle('num', kind === 'number');
+  cell.classList.toggle('null', isNull);
+  cell.classList.toggle('changed', changed !== undefined);
+  // A value that the cell cuts gets its tooltip once the pointer is on it (grid-view.ts).
+  if (changed !== undefined) {
+    cell.title = changed;
+  }
+  if (label) {
+    cell.setAttribute('aria-label', label);
+  }
+  return cell;
 }
 
 /**
@@ -71,13 +162,15 @@ export function dataRow(
   values: readonly GridValue[],
   index: number,
   head: number,
+  drawing: RowDrawing = {},
 ): HTMLTableRowElement {
   const row = el('tr');
   // Only some rows are in the page: the position of a data row counts the rows of the header before it.
   row.setAttribute('aria-rowindex', String(index + head + 1));
   row.append(el('td', 'rn', String(index + 1)));
-  const kind = kinds?.[index];
-  const changed = kinds ? changedColumns(data.rows, kinds, index) : new Set<number>();
+  const origin = drawing.origin ?? index;
+  const kind = kinds?.[origin];
+  const changed = kinds ? changedColumns(data.rows, kinds, origin) : new Set<number>();
   const wording = changeWording(data.rowMode);
   if (kind) {
     const { mark, label } = wording.marks[kind];
@@ -88,20 +181,8 @@ export function dataRow(
     row.append(marker);
   }
   data.columns.forEach((column, columnIndex) => {
-    const { text, isNull, label } = cellDisplay(values[columnIndex] ?? null, column.kind);
-    const cell = el('td', undefined, text);
-    cell.tabIndex = -1;
-    cell.classList.toggle('num', column.kind === 'number');
-    cell.classList.toggle('null', isNull);
-    cell.classList.toggle('changed', changed.has(columnIndex));
-    // A value that the cell cuts gets its tooltip once the pointer is on it (grid-view.ts).
-    if (changed.has(columnIndex)) {
-      cell.title = wording.changed;
-    }
-    if (label) {
-      cell.setAttribute('aria-label', label);
-    }
-    row.append(cell);
+    const tip = changed.has(columnIndex) ? wording.changed : undefined;
+    row.append(dataCell(values[columnIndex] ?? null, column.kind, tip, drawing.hits));
   });
   return row;
 }

@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.4.0] - 2026-12-04
+
+Also in this release: Preview File for the files of a lake, pictures for every column in Column Statistics with a click that filters, a search box and ranges of cells in the grid, Excel and HTML exports, Search Data across the tables of a lake, Save Result as Table and Copy to Connection, a question before TRUNCATE and DROP, a history of what AI assistants ran through the MCP server, and environments, colours and folders for connections.
+
+- **Preview File** in the context menu of a file of the folder Files shows its first 10,000 rows in the data grid, as Select Top 1000 Rows shows a table. It covers CSV and TSV (also `.gz` and `.zst`), JSON, JSON Lines, NDJSON, Parquet and Excel. DuckDB reads the file with the reader of its kind, in a read-only engine signed in with the storage of the connection. The status line says when the file has more rows, and Column Statistics covers the whole file.
+- **Column Statistics** draws a picture for every column, in the same height as before:
+  - few numbers or dates get one bar per value, more get the histogram;
+  - booleans, ENUMs and texts whose few values or top three hold at least half of the rows get a share bar of those values, the others and the NULLs, with the top three below it;
+  - other texts show the count of distinct values, large;
+  - lists and arrays show the lengths of their values.
+
+  A click on a value, a part of a share bar or a bar of a histogram filters the column: `=value` for an exact match, a range such as `>10 <=20` for a bar. The filter boxes take these ranges for numbers, dates and times, and have an X that empties them. Copy Column Statistics as Markdown lists the values of the pictures.
+
+- **The grid:**
+  - **Search box.** A search box in the toolbar (`Ctrl+F`) keeps the rows in which any column holds the text, also as a regular expression, with the hits highlighted.
+  - **Range of cells.** Shift+click, Shift with the arrow keys or dragging marks a range of cells. The status line then shows its count, sum, average, minimum and maximum, and Copy Cell and Copy as Markdown copy the range.
+  - **Excel and HTML.** Export as File writes Excel and HTML files too.
+- **Excel and HTML** files are written by Export as File, by Export... on a table or view, and by Run to File.
+  - **Excel:** DuckDB's extension `excel` writes the sheet, with nested values as their JSON text. A result larger than a sheet is refused.
+  - **HTML:** one self-contained page in the look of aantje, with the logo, the table, the connection, the snapshot, the rows and the time.
+  - **A file chosen elsewhere,** such as **Show Local** in the save dialog of code-server, is written to a temporary file and copied there. This applies to every format of Export... and Run to File and to Excel and HTML of Export as File. Before, such a file was refused and left empty.
+- **Search Data...** on a connection, a schema, its Tables folder or a table finds a text in the data of the tables at the snapshot the tree shows.
+  - It matches what contains the text, the whole value, or a regular expression, optionally case sensitive, and optionally in numbers, dates, UUIDs and nested values too.
+  - The text is bound as a parameter. Each table runs within `aantje.queryTimeoutSeconds`, and above `aantje.searchData.confirmAboveGb` (10 GB of data files) aantje asks first.
+  - A report panel lists the columns with hits and the first values found, with Open (the SELECT in a new document) and Show in Tree.
+- **Save Result as Table... / Append to Table...** in the context menu of a result that only reads write `CREATE TABLE ... AS` or `INSERT INTO` with the statement into a new SQL document.
+- **Copy to Connection...** on a table or view writes the script that copies it, at the snapshot the tree shows, into another connection or the same one.
+  - It covers the structure of Script as CREATE with partitioning, sort order and comments, then the rows from the source, which the session of the target attaches read-only.
+  - The modes are new table, replace or append. Nothing runs until you run it.
+- **TRUNCATE and DROP** stop the run and ask, in the dialog of UPDATE and DELETE without WHERE. This covers `TRUNCATE`, `DROP TABLE`, `DROP VIEW`, `DROP MACRO` and `DROP SCHEMA`.
+  - The dialog names what goes: the rows, or the tables, views and macros of a schema.
+  - It names the way back (Restore Dropped Object..., Restore Table to Snapshot...) only for what is in a DuckLake catalog.
+  - `DROP ... IF EXISTS` of what is not there asks nothing. `aantje.sql.confirmUnfilteredWrites` switches the questions off.
+- **MCP Query History.** A folder **MCP Query History** below each connection lists the tool calls of AI assistants that named it.
+  - Each entry shows the tool, the client, the time, the duration, the status and the statement or the arguments.
+  - Double-click opens a statement in a new document, and Copy SQL, Set as Favorite and Clear MCP Query History are in the menus.
+  - `aantje.mcp.historySize` sets the number per connection (default 100, 0 records nothing).
+- **Environments, colours and folders for connections:**
+  - **Environment.** A connection can carry an environment, a label such as `prod` with a chart colour. It shows after the name in the explorer and the status bar, on the label in the tree and on the tabs of its SQL documents. Add Connection and Edit Connection ask for it, and **Set Environment...** on the connection sets it on its own.
+  - **Documents.** **Set Environment of Document...** gives a single SQL document an environment of its own, which wins over that of its connection, also for a document without a connection.
+  - **Folders.** A connection can sit in a folder of the explorer (`Customers/Contoso`), and **Move to Folder...** moves it.
+  - Environments and folders change no behaviour.
+
 ## [0.3.1] - 2026-12-02
 
 The extension is now aantje-dev, on the Visual Studio Marketplace and on Open VSX. Also in this release: packages for Windows and Linux on arm64 and DuckDB 2.0.1, Connect to DuckLake for SQL files, resizable grid columns, a padlock on read-only connections, a Dependencies report that highlights what is connected, and a stricter MCP server that also takes DESCRIBE, SUMMARIZE and SHOW.

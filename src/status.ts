@@ -1,3 +1,5 @@
+import { withEnvironment } from './connections/environment';
+import type { ConnectionEnvironment } from './connections/environment';
 import type { ConnectionState } from './tree/refs';
 
 /** The tree's state of one connection, plus the name to show. */
@@ -5,6 +7,8 @@ export interface StatusBarState extends ConnectionState {
   readonly connectionName: string;
   /** The profile is read-only: the duck of the item has a padlock. */
   readonly readOnly?: boolean;
+  /** The environment of the connection: its label follows the name. */
+  readonly environment?: ConnectionEnvironment;
 }
 
 /** The duck of a status bar item, with the padlock of the explorer icon in its bottom right corner for a read-only connection. */
@@ -20,18 +24,19 @@ interface StatusBarContent {
 /** Text and tooltip of the status bar item; the caller decides whether a connection shows. */
 export function statusBarContent(state: StatusBarState): StatusBarContent {
   const name = state.connectionName;
+  const shown = withEnvironment(name, state.environment);
   switch (state.status) {
     case 'connecting':
-      return { text: `$(sync~spin) ${name} · connecting…`, tooltip: `Connecting to ${name}…` };
+      return { text: `$(sync~spin) ${shown} · connecting…`, tooltip: `Connecting to ${name}…` };
     case 'disconnected':
-      return { text: `$(debug-disconnect) ${name} · disconnected`, tooltip: `${name} is not connected.` };
+      return { text: `$(debug-disconnect) ${shown} · disconnected`, tooltip: `${name} is not connected.` };
     case 'error':
       return {
-        text: `$(error) ${name} · connection failed`,
+        text: `$(error) ${shown} · connection failed`,
         tooltip: `The connection to ${name} failed. See the "aantje" output channel for details.`,
       };
     case 'connected':
-      return connectedContent(name, state);
+      return connectedContent(shown, state);
   }
 }
 

@@ -45,6 +45,7 @@ export function createActiveConnection(env: ActiveConnectionEnv): {
         ? statusBarContent({
             connectionName: profile.name,
             readOnly: profile.readOnly,
+            environment: profile.environment,
             status: state.status,
             specVersion: state.specVersion,
             snapshot: state.snapshot,
@@ -70,7 +71,8 @@ export function createActiveConnection(env: ActiveConnectionEnv): {
       view.onDidChangeVisibility(updateStatus),
       view.onDidChangeSelection(({ selection }) => {
         const [node] = selection;
-        if (node) {
+        // A folder of connections belongs to none: the connection in use stays.
+        if (node && node.ref.kind !== 'lakeFolder') {
           active.select(node.ref.connectionId);
         }
       }),

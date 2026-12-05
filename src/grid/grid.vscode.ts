@@ -3,13 +3,16 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { registerGuarded } from '../command.vscode';
-import { messageOf, userMessageOf } from '../errors';
+import { AantjeError, messageOf, userMessageOf } from '../errors';
 import { isCount, isObject, own } from '../guards';
 import type { ColumnSummary, SummaryState } from './column-summary';
 import { createPanel } from '../shell/host.vscode';
 import { requestLimit } from '../shell/panels';
+import { rowsAt } from '../export/grid-rows';
+import { exportGridRows } from '../export/grid-rows.vscode';
+import type { RowsExport, RowsOrigin } from '../export/grid-rows.vscode';
 import { markdownNull } from '../export/save.vscode';
-import { safeFileName } from './model';
+import { fileStem, safeFileName } from './model';
 import { isOversizedTransfer, isWebviewMessage, MAX_TRANSFER_CHARS } from './protocol';
 import { GRID_CSS } from './style';
 import { summarizeLoaded } from './summary-engine';
@@ -94,6 +97,8 @@ export interface GridDeps {
   readonly rememberStatistics?: (shown: boolean) => void;
   /** The pages that the context menu of a grid reaches. */
   readonly pages?: GridPages;
+  /** Writes the rows shown of a grid as an Excel or HTML file, from the extension's own copy of the rows (#504). */
+  readonly exportRows?: (request: RowsExport) => Promise<void>;
 }
 
 /** Where the state of the statistics of the columns is kept: the global state of VS Code. */
@@ -106,13 +111,16 @@ const SAVE_FILTERS: Readonly<Record<SaveFormat, readonly [string, string]>> = {
   png: ['PNG', 'png'],
 };
 
+/** `extensionUri`: the folder of the extension, whose logo of aantje heads an HTML file of Export as File. */
 export function createGridDeps(
   log?: Pick<Logger, 'warn' | 'error'>,
   state?: Pick<vscode.Memento, 'get' | 'update'>,
+  extensionUri?: vscode.Uri,
 ): GridDeps & { readonly pages: GridPages } {
   return {
     ...(log ? { log } : {}),
     clipboard: vscode.env.clipboard,
+    exportRows: (request) => exportGridRows(request, extensionUri),
     saveFile: async (suggestedName, content, format) => {
       // The name comes from the webview: whatever it holds, the dialog only gets a plain file name.
       const [label, extension] = SAVE_FILTERS[format];
@@ -142,11 +150,24 @@ const EXPORT_PICKS: readonly (vscode.QuickPickItem & { readonly format: RowsForm
   { label: 'CSV', description: '.csv', detail: 'Comma-separated values with a header row', format: 'csv' },
   { label: 'JSON', description: '.json', detail: 'An array of objects, one for each row', format: 'json' },
   { label: 'Markdown', description: '.md', detail: 'A table with a header row', format: 'markdown' },
+  {
+    label: 'Excel',
+    description: '.xlsx',
+    detail: "One sheet with a header row, written by DuckDB's extension excel",
+    format: 'xlsx',
+  },
+  {
+    label: 'HTML',
+    description: '.html',
+    detail: 'A page in the look of aantje that any browser opens',
+    format: 'html',
+  },
 ];
 
 /**
  * Export as File of a grid: the formats in a pick, as the Command Palette shows commands; the page then sends the rows
- * shown in the format chosen, which the save dialog writes (`transfer`). `send` reaches the page; `set` names the grid.
+ * shown in the format chosen, which the save dialog writes (`transfer`), or for Excel and HTML their places, which the
+ * extension writes (`exportShown`). `send` reaches the page; `set` names the grid.
  */
 export async function chooseExport(
   send: (message: ExtensionMessage) => void,
@@ -170,6 +191,8 @@ interface Entry {
   computing?: AbortController;
   /** The header above a grid of changes, with the logo of aantje (#161). */
   heading?: GridHeading;
+  /** Where the rows come from, for the header of an HTML file of Export as File. */
+  origin: RowsOrigin;
 }
 
 /**
@@ -195,7 +218,8 @@ export class GridPanels {
 
   /**
    * `summarize`: the statistics of the columns of a table preview, which its header asks for; a grid of changes has
-   * those of its rows. `heading`: the header of a grid of changes, with the logo of aantje (#161).
+   * those of its rows. `heading`: the header of a grid of changes, with the logo of aantje (#161). `origin`: the
+   * connection and the snapshot of the rows, which the header of an HTML file of Export as File names.
    */
   show(
     key: string,
@@ -203,6 +227,7 @@ export class GridPanels {
     data: GridData,
     summarize?: (signal: AbortSignal) => Promise<ColumnSummary>,
     heading?: GridHeading,
+    origin: RowsOrigin = {},
   ): void {
     const statistics = summarizeOf(data, summarize);
     const existing = this.entries.get(key);
@@ -212,6 +237,7 @@ export class GridPanels {
       existing.data = data;
       existing.summarize = statistics;
       existing.heading = heading;
+      existing.origin = origin;
       existing.computing?.abort();
       post(existing);
       return;
@@ -233,6 +259,7 @@ export class GridPanels {
       ready: false,
       ...(statistics ? { summarize: statistics } : {}),
       ...(heading ? { heading } : {}),
+      origin,
     };
     this.entries.set(key, entry);
     receiveFrom(panel, this.deps, (message) => void this.handle(entry, message));
@@ -287,6 +314,14 @@ export class GridPanels {
       case 'chooseExport':
         await chooseExport((answer) => void entry.panel.webview.postMessage(answer), message.set);
         break;
+      case 'exportRows':
+        await exportShown(this.deps, message, {
+          columns: entry.data.columns,
+          rows: entry.data.rows,
+          stem: fileStem(entry.data.table),
+          origin: entry.origin,
+        });
+        break;
       case 'summarize':
         await this.summarize(entry);
         break;
@@ -323,7 +358,11 @@ export function receiveFrom(
   const overLimit = requestLimit();
   panel.webview.onDidReceiveMessage((message: unknown) => {
     if (isWebviewMessage(message)) {
-      const limited = message.type === 'copy' || message.type === 'export' || message.type === 'chooseExport';
+      const limited =
+        message.type === 'copy' ||
+        message.type === 'export' ||
+        message.type === 'chooseExport' ||
+        message.type === 'exportRows';
       if (limited && overLimit()) {
         if (!flooded) {
           flooded = true;
@@ -363,6 +402,8 @@ const COPIED: Readonly<Record<CopyScope, string>> = {
   text: 'the output',
   cell: 'cell',
   row: 'row',
+  range: 'the marked cells',
+  rangeMarkdown: 'the marked cells as Markdown',
 };
 
 /** The clipboard and the files of a grid and a chart, for the data grid and the results panel alike. */
@@ -386,6 +427,29 @@ export async function transfer(
       deps.log?.error('Saving the file failed.', error);
       void vscode.window.showErrorMessage(`Could not save the file: ${messageOf(error)}`);
     }
+  }
+}
+
+/**
+ * Export as File as Excel or HTML: the rows at the places that the page named, in its order, taken from the extension's
+ * own copy of the grid (`grid`), never from the page. A place that is not a row refuses the whole request.
+ */
+export async function exportShown(
+  deps: GridDeps,
+  message: Extract<WebviewMessage, { type: 'exportRows' }>,
+  grid: Omit<RowsExport, 'format'>,
+): Promise<void> {
+  const rows = rowsAt(grid.rows, message.rows);
+  if (!rows || !deps.exportRows) {
+    deps.log?.warn('A panel asked to export rows that its grid does not have; the request is ignored.');
+    return;
+  }
+  try {
+    await deps.exportRows({ ...grid, format: message.format, rows });
+  } catch (error) {
+    if (error instanceof AantjeError && error.code === 'ABORTED') return;
+    deps.log?.error('Saving the file failed.', error);
+    void vscode.window.showErrorMessage(`Could not save the file: ${userMessageOf(error)}`);
   }
 }
 

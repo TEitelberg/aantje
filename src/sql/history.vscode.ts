@@ -77,6 +77,13 @@ export function registerQueryHistory(env: QueryHistoryEnv): vscode.Disposable[] 
     }),
     register('aantje.addQueryFavorite', async (node) => {
       if (node?.ref.kind !== 'query' || node.ref.favorite) return;
+      // A statement of the MCP Query History while the Query History is off: there is no folder to show it in.
+      if (!history.shown()) {
+        void vscode.window.showInformationMessage(
+          'The Query History is off (aantje.queryHistory.size is 0), so it keeps no favorites.',
+        );
+        return;
+      }
       const added = await history.addFavorite(node.ref.connectionId, node.ref.entry);
       if (!added) {
         void vscode.window.showInformationMessage('This statement is already a favorite.');

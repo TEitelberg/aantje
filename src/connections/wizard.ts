@@ -1,6 +1,7 @@
 import { userMessageOf } from '../errors';
 import { validateAwsProfile } from '../storage/config';
 import type { StorageValues } from '../storage/config';
+import { environmentSteps } from './environment';
 import { fileRootsSteps } from './file-roots';
 import type { PickItem, WizardUi } from './ports';
 import type { ConnectionKind, ConnectionProfile } from './profile';
@@ -411,6 +412,7 @@ function stepsFor(
         password: true,
         validate: existing ? undefined : validateRequired('Token'),
       },
+      ...environmentSteps(ui),
     ];
   }
   if (kind !== 'postgres') {
@@ -425,6 +427,7 @@ function stepsFor(
       readOnlyStep(kind),
       ...storageStepsOf(existing, ui, deps, dataPath),
       ...fileRootsSteps(existing),
+      ...environmentSteps(ui),
     ];
   }
   // The sign-in the user name was last answered for: switching to Entra prefills the name of the Microsoft account once.
@@ -512,6 +515,8 @@ function stepsFor(
     readOnlyStep(kind),
     ...storageStepsOf(existing, ui, deps, dataPath),
     ...fileRootsSteps(existing),
+    // The marking of the connection comes last: it changes nothing of what the questions before set up.
+    ...environmentSteps(ui),
   ];
 }
 

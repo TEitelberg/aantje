@@ -5,8 +5,22 @@ import type { CatalogReader, SchemaInfo, SnapshotId } from '../catalog/model';
 import type { ConnectionProfile } from '../connections/profile';
 import type { ModuleConnectionRef } from '../sql/editor-ports';
 
+/**
+ * How the MCP Query History lists a call that ended with a `ToolError`: it `failed`, aantje `refused` to run what the
+ * client asked (more than one statement, a statement that does not only read, what the guard of the views refuses, rows
+ * that `aantje.mcp.maxRows` does not allow), or the client `cancelled` it.
+ */
+export type ToolOutcome = 'failed' | 'refused' | 'cancelled';
+
 /** An error whose message is meant for the client of the tool; any other error is reported without its text. */
-export class ToolError extends Error {}
+export class ToolError extends Error {
+  constructor(
+    message: string,
+    readonly outcome: ToolOutcome = 'failed',
+  ) {
+    super(message);
+  }
+}
 
 export interface CatalogSource {
   readonly profiles: () => readonly ConnectionProfile[];

@@ -12,6 +12,7 @@ import type { TableState } from '../ddl-script/table-state';
 import type { DependencyGraph } from '../dependencies/graph';
 import { scriptGraph } from '../dependencies/order';
 import type { SqlParser, SqlTokenizer } from '../dependencies/parser';
+import { registerCopyToConnection } from '../copy-table/commands.vscode';
 import { registerDataCompare } from '../data-compare/commands.vscode';
 import type { DataCompareEnv } from '../data-compare/commands.vscode';
 import type { Logger } from '../log';
@@ -249,9 +250,14 @@ async function run(env: SchemaCompareEnv): Promise<void> {
 }
 
 /**
- * Schema Compare: two tables or two schemas of the connected catalogs, what differs, and a script that aligns them; and
- * Data Compare, which compares the rows of two tables of the same catalogs.
+ * Schema Compare: two tables or two schemas of the connected catalogs, what differs, and a script that aligns them; Data
+ * Compare, which compares the rows of two tables of the same catalogs; and Copy to Connection, which copies a table or
+ * view into one of them.
  */
 export function registerSchemaCompare(env: SchemaCompareEnv): vscode.Disposable[] {
-  return [env.register(COMMAND, () => run(env)), ...registerDataCompare(env, () => connected(env))];
+  return [
+    env.register(COMMAND, () => run(env)),
+    ...registerDataCompare(env, () => connected(env)),
+    ...registerCopyToConnection(env, () => connected(env)),
+  ];
 }

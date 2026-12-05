@@ -1,11 +1,22 @@
 // The SQL of the statistics of the columns, which the extension runs. One aggregate over all rows counts the rows and
-// the NULLs and finds the smallest, the largest and the average value, the first and the last text and the counts of
-// true and false; one more scan makes the histograms and counts the distinct texts, over a sample when the rows are very
-// many, and then Distinct is DuckDB's estimate over all rows instead. Nothing is computed that the grid does not show.
-// Column names are data: the columns go by their place; only DuckDB's own type names of dates and times are written.
+// the NULLs and finds the smallest, the largest and the average value, the first and the last text, the counts of true
+// and false and the lengths of lists; one more scan makes the histograms, counts the distinct texts and estimates the
+// distinct numbers and the most frequent texts, over a sample when the rows are very many, and then Distinct is DuckDB's
+// estimate over all rows instead. A last scan over all rows counts the values of the columns that are drawn value by
+// value, only when there is one. Then each column gets its picture (the rules in docs/en/grid.md). Nothing is computed
+// that the grid does not show. Column names are data: the columns go by their place; only DuckDB's own type names of
+// dates and times are written.
 import { quoteIdentifier, quoteLiteral } from '../catalog/ddl';
-import { BINS, roleOfType, SAMPLE_ABOVE_ROWS, SAMPLE_ROWS } from './column-summary';
-import type { Bin, ColumnStats } from './column-summary';
+import {
+  BINS,
+  FEW_VALUES,
+  roleOfType,
+  SAMPLE_ABOVE_ROWS,
+  SAMPLE_ROWS,
+  TOP_SHARE,
+  TOP_VALUES,
+} from './column-summary';
+import type { Bin, ColumnStats, ValueCount } from './column-summary';
 import { clip, TOOLTIP_CHARS } from './model';
 
 /** Runs one statement and returns its rows as DuckDB gives them (nested values as objects or as JSON text). */
@@ -41,11 +52,27 @@ const POSITION = (index: number): string => quoteIdentifier(`c${index + 1}`);
 const RESULT = 'aantje_result';
 const asText = (sql: string): string => `CAST(${sql} AS VARCHAR)`;
 const ENDLESS = /infinity/i;
+// Text whose values are no words to show: bytes and bits get lines only.
+const BYTES = /^(BLOB|BIT)$/;
+const ENUM = /^ENUM\(/;
 
 /** One aggregate of a column, and how its value goes into the figures of the column. */
 interface Planned {
   readonly sql: string;
   readonly read: (value: unknown, stats: ColumnStats) => ColumnStats;
+}
+
+/**
+ * What a column's picture needs besides its figures, gathered over the scans and never sent: DuckDB's estimate of its
+ * distinct values, the candidates for its most frequent texts, and the exact rows of its values.
+ */
+interface Hint {
+  distinct?: number;
+  candidates?: readonly string[];
+  /** All values with their rows: numbers, dates and times in the order of the values. */
+  values?: ValueCount[];
+  /** The candidates with their exact rows. */
+  top?: ValueCount[];
 }
 
 /**
@@ -99,6 +126,14 @@ function totals(stats: ColumnStats, index: number): Planned[] {
           read: (value, current) => ({ ...current, truth: [current.truth?.[0] ?? 0, number(value)] }),
         },
       ];
+    case 'list':
+      // The lengths of a list or an array: the fewest, the most and the average elements.
+      return [
+        nulls,
+        textual('min', `min(len(${column}))`),
+        textual('max', `max(len(${column}))`),
+        textual('avg', `round(avg(len(${column})), 2)`),
+      ];
     case 'other':
       return [nulls];
   }
@@ -127,12 +162,18 @@ function timeOfDay(micros: string): string {
 }
 
 /**
- * The histogram of a number, a date or a time, in bins between its smallest and its largest value; none for a column of
- * one value or with an infinite end. Dates and moments are binned as TIMESTAMP, a time of day as microseconds.
+ * The histogram of a number, a date or a time, in bins between its smallest and its largest value, or of the lengths of
+ * a list; none for a column of one value or with an infinite end. Dates and moments are binned as TIMESTAMP, a time of
+ * day as microseconds, the lengths of a list in whole bins.
  */
 function histogram(stats: ColumnStats, index: number): Planned | undefined {
   const { min, max, role, type } = stats;
-  if ((role !== 'number' && role !== 'time') || min === undefined || max === undefined || min === max) {
+  if (
+    (role !== 'number' && role !== 'time' && role !== 'list') ||
+    min === undefined ||
+    max === undefined ||
+    min === max
+  ) {
     return undefined;
   }
   const column = POSITION(index);
@@ -150,6 +191,9 @@ function histogram(stats: ColumnStats, index: number): Planned | undefined {
     sql: `histogram(${value}, equi_width_bins(${bound(min)}, ${bound(max)}, ${BINS}, true))`,
     read: read(upper),
   });
+  if (role === 'list') {
+    return binned(`CAST(len(${column}) AS BIGINT)`, (end) => `CAST(${quoteLiteral(end)} AS BIGINT)`);
+  }
   if (role === 'number') {
     const finite = Number.isFinite(Number.parseFloat(min)) && Number.isFinite(Number.parseFloat(max));
     return finite
@@ -169,19 +213,43 @@ function histogram(stats: ColumnStats, index: number): Planned | undefined {
   return undefined;
 }
 
-/** The scan after the totals: the histograms, and the exact count of distinct texts when all rows are scanned. */
-function details(stats: ColumnStats, index: number, exact: boolean): Planned[] {
+/** Whether a text column is drawn by its values: text, UUID, JSON or ENUM, not bytes. */
+const wordy = (stats: ColumnStats): boolean => stats.role === 'text' && !BYTES.test(stats.type);
+
+/**
+ * The scan after the totals: the histograms, the exact count of distinct texts when all rows are scanned, DuckDB's
+ * estimate of the distinct numbers, dates and times, and the candidates for the most frequent texts.
+ */
+function details(stats: ColumnStats, index: number, exact: boolean, hint: Hint): Planned[] {
+  const column = POSITION(index);
   const bars = histogram(stats, index);
-  const distinct: Planned[] =
-    stats.role === 'text' && exact
-      ? [
-          {
-            sql: `count(DISTINCT ${asText(POSITION(index))})`,
-            read: (value, current) => ({ ...current, distinct: number(value) }),
-          },
-        ]
-      : [];
-  return [...(bars ? [bars] : []), ...distinct];
+  const steps: Planned[] = bars ? [bars] : [];
+  if (stats.role === 'text' && exact) {
+    steps.push({
+      sql: `count(DISTINCT ${asText(column)})`,
+      read: (value, current) => ({ ...current, distinct: number(value) }),
+    });
+  }
+  if (stats.role === 'number' || stats.role === 'time') {
+    steps.push({
+      sql: `approx_count_distinct(${column})`,
+      read: (value, current) => {
+        hint.distinct = number(value);
+        return current;
+      },
+    });
+  }
+  if (wordy(stats)) {
+    steps.push({
+      sql: `approx_top_k(${asText(column)}, ${TOP_VALUES})`,
+      read: (value, current) => {
+        const found = nested(value);
+        hint.candidates = Array.isArray(found) ? found.flatMap((item) => text(item) ?? []) : [];
+        return current;
+      },
+    });
+  }
+  return steps;
 }
 
 /** DuckDB's estimate of the distinct texts over all rows (HyperLogLog), when the histograms come from a sample. */
@@ -194,6 +262,117 @@ function estimate(stats: ColumnStats, index: number): Planned[] {
         },
       ]
     : [];
+}
+
+/** A value as the page gets it: cut to what a tooltip shows, so that a document does not travel to the page. */
+function shown(value: string, rows: number): ValueCount {
+  const cut = clip(value, TOOLTIP_CHARS);
+  return cut === value ? { value, count: rows } : { value: cut, count: rows, cut: true };
+}
+
+/** `[[value, rows], ...]` from DuckDB, as values with their rows. */
+function valueCounts(value: unknown): ValueCount[] {
+  const entries = nested(value);
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((entry: unknown) => {
+    if (!Array.isArray(entry)) return [];
+    const found = text(entry[0]);
+    return found === undefined ? [] : [shown(found, number(entry[1]))];
+  });
+}
+
+// The candidates of a column of many values are counted when DuckDB's estimate is above this; below it, every value.
+const COUNT_ALL_BELOW = FEW_VALUES * 2;
+
+/**
+ * The last scan, over all rows: the exact rows of every value of a column with few values (numbers, dates and times in
+ * the order of the values), and of the candidates for the most frequent texts of a column with more.
+ */
+function frequencies(stats: ColumnStats, index: number, hint: Hint): Planned[] {
+  const column = POSITION(index);
+  const all = (value: string): Planned => ({
+    sql: `list_transform(list_sort(map_entries(histogram(${value}))), lambda e: [CAST(e.key AS VARCHAR), CAST(e.value AS VARCHAR)])`,
+    read: (found, current) => {
+      hint.values = valueCounts(found);
+      return current;
+    },
+  });
+  if (stats.role === 'number' || stats.role === 'time') {
+    return stats.min !== undefined && (hint.distinct ?? Infinity) <= COUNT_ALL_BELOW ? [all(column)] : [];
+  }
+  if (!wordy(stats) || stats.distinct === undefined) return [];
+  if (stats.distinct <= COUNT_ALL_BELOW) return [all(asText(column))];
+  return (hint.candidates ?? []).map((candidate, position) => ({
+    sql: `count_if(${asText(column)} = ${quoteLiteral(candidate)})`,
+    read: (found, current) => {
+      const top = [...(hint.top ?? [])];
+      top[position] = shown(candidate, number(found));
+      hint.top = top;
+      return current;
+    },
+  }));
+}
+
+/** The most frequent first; equal ones in the order of their text. */
+const byRows = (values: readonly ValueCount[]): ValueCount[] =>
+  values.toSorted((a, b) => b.count - a.count || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
+
+/**
+ * The picture of a column, by the rules of docs/en/grid.md: no value; one value; a boolean; few numbers, dates or times
+ * value by value, more as a histogram; the lengths of a list; few texts, an ENUM or texts whose most frequent values hold
+ * enough of them as shares; else the count of the distinct texts.
+ */
+function picture(stats: ColumnStats, rows: number, hint: Hint): ColumnStats {
+  const present = rows - stats.nulls;
+  if (present <= 0) return { ...stats, picture: 'empty' };
+  switch (stats.role) {
+    case 'boolean': {
+      const [yes, no] = stats.truth ?? [0, 0];
+      const values = [
+        { value: 'true', count: yes },
+        { value: 'false', count: no },
+      ];
+      return { ...stats, picture: 'shares', values: values.filter((part) => part.count > 0), other: 0 };
+    }
+    case 'number':
+    case 'time':
+      return measuredPicture(stats, hint);
+    case 'list':
+      return withHistogram(stats);
+    case 'text':
+      return wordy(stats) ? textPicture(stats, present, hint) : stats;
+    case 'other':
+      return stats;
+  }
+}
+
+/** The histogram, when there is one. */
+const withHistogram = (stats: ColumnStats): ColumnStats =>
+  stats.histogram?.length ? { ...stats, picture: 'histogram' } : stats;
+
+/** A number, date or time: its one value as a share, few values bar by bar, more as a histogram. */
+function measuredPicture(stats: ColumnStats, hint: Hint): ColumnStats {
+  const values = hint.values ?? [];
+  if (values.length === 1) return { ...stats, picture: 'shares', values, other: 0 };
+  if (values.length > 1 && values.length <= FEW_VALUES) return { ...stats, picture: 'bars', values };
+  return withHistogram(stats);
+}
+
+/**
+ * A text: all its values when they are few, its most frequent ones when it is an ENUM or when they hold enough of its
+ * `present` values, else the count of its distinct values.
+ */
+function textPicture(stats: ColumnStats, present: number, hint: Hint): ColumnStats {
+  const counted = (hint.values ?? hint.top ?? []).filter((part): part is ValueCount => part !== undefined);
+  const ranked = byRows(counted);
+  if (hint.values && ranked.length <= FEW_VALUES)
+    return { ...stats, picture: 'shares', values: ranked, other: 0 };
+  const top = ranked.slice(0, TOP_VALUES);
+  const held = top.reduce((sum, part) => sum + part.count, 0);
+  if (top.length > 0 && (ENUM.test(stats.type) || held >= TOP_SHARE * present)) {
+    return { ...stats, picture: 'shares', values: top, other: Math.max(0, present - held) };
+  }
+  return stats.distinct === undefined ? stats : { ...stats, picture: 'distinct' };
 }
 
 /** An average of a date or a moment with an infinite end means nothing: DuckDB returns a date far in the future. */
@@ -252,6 +431,8 @@ export async function summarize(
     role: roleOfType(type),
     nulls: 0,
   }));
+  const hints: Hint[] = start.map(() => ({}));
+  const hintOf = (index: number): Hint => hints[index] ?? {};
   const names = start.map((_, index) => POSITION(index)).join(', ');
   const all = `FROM (\n${query}\n) AS ${RESULT}(${names})`;
   const totalled = await scan(run, start, totals, all, 'count(*)');
@@ -265,14 +446,17 @@ export async function summarize(
   const detailed = await scan(
     run,
     totalled.columns.map(withoutEndlessAverage),
-    (stats, index) => details(stats, index, exact),
+    (stats, index) => details(stats, index, exact, hintOf(index)),
     from,
   );
   // Over a sample, the distinct texts are DuckDB's estimate over all rows instead.
   const found = exact ? detailed.columns : (await scan(run, detailed.columns, estimate, all)).columns;
+  // The values are counted over all rows, also when the histograms come from a sample.
+  const counted = (await scan(run, found, (stats, index) => frequencies(stats, index, hintOf(index)), all))
+    .columns;
   return {
     rows,
     ...(percent === undefined ? {} : { sample: Math.round((rows * percent) / 100) }),
-    columns: found,
+    columns: counted.map((stats, index) => picture(stats, rows, hintOf(index))),
   };
 }

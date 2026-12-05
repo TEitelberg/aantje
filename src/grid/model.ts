@@ -228,14 +228,18 @@ function compareMagnitude(x: Decimal, y: Decimal): number {
   return p < q ? -1 : p > q ? 1 : 0;
 }
 
-/** One filter per column, combined with AND: a case-insensitive substring of the shown text; `NULL`/`!NULL` match NULL cells. */
+/**
+ * One filter per column, combined with AND: a case-insensitive substring of the shown text; `=text` exactly that text (a
+ * number also by its value: `=2.0` finds 2); in a column of numbers, dates or times a range such as `>10 <=20` or
+ * `>="2026-01-01 00:00:00"`; `NULL`/`!NULL` match NULL cells.
+ */
 export function filterRows(
   rows: readonly Row[],
   columns: readonly GridColumn[],
   filters: readonly string[],
 ): readonly Row[] {
   const tests = columns.flatMap((column, index) => {
-    const test = cellTest(filters[index] ?? '', column.kind);
+    const test = cellTest(filters[index] ?? '', column);
     return test ? [{ index, test }] : [];
   });
   return tests.length === 0
@@ -243,7 +247,43 @@ export function filterRows(
     : rows.filter((row) => tests.every(({ index, test }) => test(row[index] ?? null)));
 }
 
-function cellTest(filter: string, kind: GridColumn['kind']): ((value: GridValue) => boolean) | undefined {
+// A range: one or more comparisons, each an operator and a value, the value in double quotes when it has a space.
+const RANGE = /^\s*(?:(?:>=|<=|>|<)\s*(?:"[^"]*"|[^\s"<>=]+)\s*)+$/;
+const COMPARISON = /(>=|<=|>|<)\s*(?:"([^"]*)"|([^\s"<>=]+))/g;
+// The types whose shown text orders as their values: dates and moments as ISO text, times of day as hh:mm:ss.
+const ORDERED_TEXT = /^(DATE|TIME|TIMESTAMP(_S|_MS|_NS)?|TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/;
+
+/**
+ * The test of a range in a column of numbers (compared as numbers) or of dates and times (compared as their text);
+ * undefined for another column or another filter, which is then a substring.
+ */
+function rangeTest(filter: string, column: GridColumn): ((value: GridValue) => boolean) | undefined {
+  const numeric = column.kind === 'number';
+  if ((!numeric && !ORDERED_TEXT.test(column.type)) || !RANGE.test(filter)) return undefined;
+  const limits = [...filter.matchAll(COMPARISON)].map(([, operator = '', inQuotes, bare]) => ({
+    operator,
+    bound: inQuotes ?? bare ?? '',
+  }));
+  if (numeric && limits.some(({ bound }) => !Number.isFinite(Number(bound)))) return undefined;
+  const order = (value: GridValue, bound: string): number => {
+    if (numeric) return Number(value) - Number(bound);
+    const text = cellText(value, column.kind).text;
+    return text < bound ? -1 : text > bound ? 1 : 0;
+  };
+  const holds = (difference: number, operator: string): boolean =>
+    operator === '>'
+      ? difference > 0
+      : operator === '>='
+        ? difference >= 0
+        : operator === '<'
+          ? difference < 0
+          : difference <= 0;
+  return (value) =>
+    value !== null && limits.every(({ operator, bound }) => holds(order(value, bound), operator));
+}
+
+function cellTest(filter: string, column: GridColumn): ((value: GridValue) => boolean) | undefined {
+  const { kind } = column;
   const keyword = filter.trim().toUpperCase();
   if (keyword === 'NULL') {
     return (value) => value === null;
@@ -254,8 +294,38 @@ function cellTest(filter: string, kind: GridColumn['kind']): ((value: GridValue)
   if (filter === '') {
     return undefined;
   }
+  if (filter.startsWith('=')) {
+    // Exactly the text after the `=`, as a click on a value of the statistics sets it; DuckDB writes `2.0` where the
+    // grid shows the DOUBLE as `2`, so a number also matches by its value.
+    const exact = filter.slice(1);
+    const wanted = kind === 'number' && exact.trim() !== '' ? Number(exact) : Number.NaN;
+    return (value) =>
+      value !== null &&
+      (cellText(value, kind).text === exact || (!Number.isNaN(wanted) && Number(value) === wanted));
+  }
+  const range = rangeTest(filter, column);
+  if (range) return range;
   const needle = filter.toLowerCase();
   return (value) => value !== null && cellText(value, kind).text.toLowerCase().includes(needle);
+}
+
+/** The filter that finds exactly a value of the statistics: `=text`; a value that was cut, by its start. */
+export function valueFilter(value: string, cut = false): string {
+  return cut ? value.replace(/…$/, '') : `=${value}`;
+}
+
+/** A bound of a range as a filter writes it: in double quotes when it has a space. */
+const boundText = (bound: string): string => (/\s/.test(bound) ? `"${bound}"` : bound);
+
+/**
+ * The filter of a bar of a histogram: the values above the bound of the bar before it, up to its own bound (DuckDB's
+ * bins hold the values up to their bound; the first holds everything up to its bound). A DATE column was binned as
+ * TIMESTAMP, so a bound at midnight is written as the date.
+ */
+export function binFilter(uppers: readonly string[], index: number, type: string): string {
+  const bound = (text: string): string => boundText(type === 'DATE' ? text.replace(/ 00:00:00$/, '') : text);
+  const upper = `<=${bound(uppers[index] ?? '')}`;
+  return index === 0 ? upper : `>${bound(uppers[index - 1] ?? '')} ${upper}`;
 }
 
 /**
@@ -393,9 +463,9 @@ export function csvFileName(table: TableRef): string {
   return safeCsvFileName(fileStem(table));
 }
 
-/** `schema.table`: the name of a file that the grid saves, before its extension. */
+/** `schema.table`, or the name alone without a schema (a file): the name of a file that the grid saves, before its extension. */
 export function fileStem(table: TableRef): string {
-  return `${table.schema}.${table.table}`;
+  return table.schema === '' ? table.table : `${table.schema}.${table.table}`;
 }
 
 /** "3 of 1,000 rows (more rows exist) · 12 ms" */
@@ -434,14 +504,33 @@ export function rowWindow(
   return { first: first - (first % 2), last: Math.min(rows, end + WINDOW_MARGIN) };
 }
 
+/** The search box of a grid over all columns (#503): its text, and whether `.*` takes it as a regular expression. */
+export interface GridSearch {
+  readonly text: string;
+  readonly regex: boolean;
+}
+
 interface View {
   readonly sort: SortSpec | undefined;
   readonly filters: readonly string[];
+  /** The search box, while it has text. */
+  readonly search?: GridSearch;
 }
 
-// The page is not retained while hidden; the webview state keeps sort and filters.
-interface SavedView extends View {
+/** A search box of the webview state, when it has text. */
+function savedSearch(value: unknown): { readonly search?: GridSearch } {
+  const saved: Record<string, unknown> = typeof value === 'object' && value !== null ? { ...value } : {};
+  const { text, regex } = saved;
+  return typeof text === 'string' && text !== '' && typeof regex === 'boolean'
+    ? { search: { text, regex } }
+    : {};
+}
+
+// The page is not retained while hidden; the webview state keeps sort, filters and search.
+interface SavedView extends Omit<View, 'search'> {
   readonly result: string;
+  /** Written also while the box is empty, so that it replaces the search of the state it is merged into. */
+  readonly search: GridSearch | undefined;
 }
 
 function resultKey(data: GridData): string {
@@ -449,7 +538,7 @@ function resultKey(data: GridData): string {
 }
 
 export function saveView(data: GridData, view: View): SavedView {
-  return { result: resultKey(data), ...view };
+  return { result: resultKey(data), ...view, search: view.search };
 }
 
 /** The saved view when it matches this result; else an unsorted, unfiltered one. */
@@ -458,7 +547,7 @@ export function restoreView(saved: unknown, data: GridData): View {
   if (typeof saved !== 'object' || saved === null) {
     return fresh;
   }
-  const { result, sort, filters } = saved as Record<string, unknown>;
+  const { result, sort, filters, search } = saved as Record<string, unknown>;
   const validFilters =
     Array.isArray(filters) &&
     filters.length === data.columns.length &&
@@ -468,7 +557,7 @@ export function restoreView(saved: unknown, data: GridData): View {
     return fresh;
   }
   if (sort === undefined) {
-    return { sort: undefined, filters };
+    return { sort: undefined, filters, ...savedSearch(search) };
   }
   const { column, direction } = (typeof sort === 'object' && sort !== null ? sort : {}) as Partial<SortSpec>;
   const valid =
@@ -477,5 +566,5 @@ export function restoreView(saved: unknown, data: GridData): View {
     column >= 0 &&
     column < columns &&
     (direction === 'asc' || direction === 'desc');
-  return valid ? { sort: { column, direction }, filters } : fresh;
+  return valid ? { sort: { column, direction }, filters, ...savedSearch(search) } : fresh;
 }

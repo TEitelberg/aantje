@@ -29,6 +29,9 @@ export function combineTrees(trees: readonly (OptionalTree | undefined)[]): Opti
         .filter((line): line is string => line !== undefined);
       return lines.length === 0 ? undefined : lines.join('\n\n');
     },
+    // The marks of all modules, in the order of the modules.
+    tableMarks: (connectionId, schema, table) =>
+      own.flatMap((tree) => tree.tableMarks?.(connectionId, schema, table) ?? []),
     // A table stands out when any module says so; a node is restyled by the module that made it, the others leave it.
     tableWarns: (connectionId, schema, table) =>
       own.some((tree) => tree.tableWarns?.(connectionId, schema, table) === true),

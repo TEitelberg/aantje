@@ -12,11 +12,14 @@ const CASTABLE =
   /^(U?(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT)|FLOAT|DOUBLE|DECIMAL\(\d+,\d+\)|BOOLEAN|DATE|TIME( WITH TIME ZONE)?|TIMESTAMP(_S|_MS|_NS)?|TIMESTAMP WITH TIME ZONE|UUID|VARCHAR)$/;
 
 const textOf = (value: GridValue): string => (typeof value === 'string' ? value : String(value));
+// A list or an array: its type ends in "[]" or "[n]".
+const LIST = /\]$/;
 
 /**
  * Summarizes the loaded rows: they go as text into a table of a fresh DuckDB, are cast back to the types of their
  * columns where DuckDB can, and get the same queries as a whole result. A column that stays text is summarized as
- * text; a struct, map, list or array (JSON text here) only counts its NULLs, as it would in its own type.
+ * text; a list or an array (JSON text here) is read back as a list of texts, for its lengths; a struct or a map only
+ * counts its NULLs, as it would in its own type.
  */
 export async function summarizeLoaded(
   columns: readonly GridColumn[],
@@ -42,7 +45,9 @@ export async function summarizeLoaded(
     appender.closeSync();
     const typed = columns.map(({ type }, index) => {
       const name = positions[index] ?? '';
-      return CASTABLE.test(type) ? `TRY_CAST(${name} AS ${type}) AS ${name}` : name;
+      if (CASTABLE.test(type)) return `TRY_CAST(${name} AS ${type}) AS ${name}`;
+      // The JSON array of a list as a list of its elements as text: the lengths are those of the list.
+      return LIST.test(type) ? `json_transform(${name}, '["VARCHAR"]') AS ${name}` : name;
     });
     // The type that each column has in the table above decides its figures.
     const known = columns.map(({ name, type, kind }) => ({

@@ -43,7 +43,7 @@ export function registerExecuteTools(server: McpServer, env: Env): void {
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     (args, { signal }) =>
-      answer(env, { tool: 'explain', connection: args.connection, statement: args.sql }, async () =>
+      answer(env, { tool: 'explain', connection: args.connection, statement: args.sql, args }, async () =>
         explain(env, await openCatalog(env, args.connection), args.sql, signal),
       ),
   );
@@ -61,8 +61,10 @@ export function registerExecuteTools(server: McpServer, env: Env): void {
         annotations: READS,
       },
       (args, { signal }) =>
-        answer(env, { tool: 'explain_analyze', connection: args.connection, statement: args.sql }, async () =>
-          explainAnalyze(env, await openCatalog(env, args.connection), args.sql, signal),
+        answer(
+          env,
+          { tool: 'explain_analyze', connection: args.connection, statement: args.sql, args },
+          async () => explainAnalyze(env, await openCatalog(env, args.connection), args.sql, signal),
         ),
     );
 
@@ -76,7 +78,7 @@ export function registerExecuteTools(server: McpServer, env: Env): void {
         annotations: READS,
       },
       (args, { signal }) =>
-        answer(env, { tool: 'profile', connection: args.connection, statement: args.sql }, async () =>
+        answer(env, { tool: 'profile', connection: args.connection, statement: args.sql, args }, async () =>
           profile(env, await openCatalog(env, args.connection), args.sql, signal),
         ),
     );
@@ -91,8 +93,10 @@ export function registerExecuteTools(server: McpServer, env: Env): void {
         annotations: READS,
       },
       (args, { signal }) =>
-        answer(env, { tool: 'sample_rows', connection: args.connection, statement: args.sql }, async () =>
-          sampleRows(env, await openCatalog(env, args.connection), args.sql, signal),
+        answer(
+          env,
+          { tool: 'sample_rows', connection: args.connection, statement: args.sql, args },
+          async () => sampleRows(env, await openCatalog(env, args.connection), args.sql, signal),
         ),
     );
   }
@@ -113,7 +117,7 @@ export function registerExecuteTools(server: McpServer, env: Env): void {
       },
     },
     (args) =>
-      answer(env, { tool: 'open_sql', connection: args.connection, statement: args.sql }, async () => {
+      answer(env, { tool: 'open_sql', connection: args.connection, statement: args.sql, args }, async () => {
         const target = profileNamed(env, args.connection);
         await env.openSql(target.id, args.sql);
         return { connection: target.name, opened: true };

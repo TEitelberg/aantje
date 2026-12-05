@@ -9,11 +9,14 @@ import { silentLogger } from '../log';
 import { byName } from '../order';
 import type { Logger } from '../log';
 import type { IcebergRow } from '../iceberg/service';
+import type { McpHistory } from '../mcp/history';
 import { connectionOf } from '../optional/context';
 import { optionalTree } from '../optional/tree';
 import type { OptionalTree } from '../optional/tree';
 import type { QueryHistory } from '../sql/history';
 import { listsFiles, readFiles } from './files';
+import { historyChildren, historyFolders } from './histories';
+import type { RecordFolder } from './histories';
 import { ModuleLevels } from './modules';
 import { filterDescription, ownFilter } from './filter';
 import type { Filters, TreeFilters } from './filter';
@@ -22,14 +25,12 @@ import type { ViewReader } from './levels';
 import {
   connectionNodeId,
   connectionPresentation,
-  favoriteNodes,
   folderId,
   applyIcebergRow,
   folderNode,
   decorateTableNode,
   icebergNode,
   messageNode,
-  queryNodes,
   schemaNode,
   snapshotLimitOf,
 } from './nodes';
@@ -50,6 +51,8 @@ export interface CatalogTreeDeps {
   ) => Promise<readonly RelationColumn[]>;
   /** The statements the SQL editor ran and the favourites; without it, a connection has no folder Query History. */
   queryHistory?: Pick<QueryHistory, 'shown' | 'entries' | 'favorites'>;
+  /** The tool calls of the MCP server; without it, a connection has no folder MCP Query History. */
+  mcpHistory?: Pick<McpHistory, 'shown' | 'entries'>;
   /** The storage of the lake; without it, a connection has no folder Files. A Quack connection never has one. */
   files?: FilesPort;
   /** The copies of a lake to Iceberg: their rows, the lines for the tooltips of copied tables, and the check that updates them. */
@@ -153,18 +156,15 @@ export class CatalogTree {
       return Promise.resolve([]);
     }
     const { cache } = conn;
-    // aantje's own record, read anew each time: it changes with every run, not with the catalog. A change event of the
-    // folder brings a new Favorites node, which VS Code may ask before or after the old one.
-    if (
-      node.ref.kind === 'folder' &&
-      (node.ref.folder === 'queryHistory' || node.ref.folder === 'favorites')
-    ) {
-      const children = this.historyChildren(node, node.ref.folder);
-      for (const child of children) {
+    // aantje's own records, read anew each time: they change with every run and tool call, not with the catalog. A change
+    // event of the folder brings a new Favorites node, which VS Code may ask before or after the old one.
+    const records = historyChildren(node, this.deps, Date.now());
+    if (records) {
+      for (const child of records) {
         cache.parents.set(child.id, node);
         cache.nodes.set(child.id, child);
       }
-      return Promise.resolve(children);
+      return Promise.resolve(records);
     }
     // VS Code may still ask a node of a replaced cache; its data must not enter the new cache.
     if (node.ref.kind !== 'connection' && cache.nodes.get(node.id) !== node) {
@@ -176,15 +176,6 @@ export class CatalogTree {
       cache.children.set(node.id, children);
     }
     return children;
-  }
-
-  private historyChildren(node: TreeNode, folder: 'queryHistory' | 'favorites'): TreeNode[] {
-    const history = this.deps.queryHistory;
-    const { connectionId } = node.ref;
-    const favorites = history?.favorites(connectionId) ?? [];
-    return folder === 'favorites'
-      ? favoriteNodes(node, favorites, Date.now())
-      : queryNodes(node, history?.entries(connectionId) ?? [], Date.now(), favorites.length);
   }
 
   /** The node this node was read from, while the cached children are valid. */
@@ -303,14 +294,18 @@ export class CatalogTree {
       lines: this.deps.iceberg?.tableLines(id, schema, table) ?? [],
       hint: this.deps.iceberg?.tableHint?.(id, schema, table),
       module: this.optional.tableLine?.(id, schema, table),
+      marks: this.optional.tableMarks?.(id, schema, table),
       warns: this.optional.tableWarns?.(id, schema, table),
     });
   }
 
-  /** The folder Query History of a connection, once its level was read: the node to fire a change for after a run. */
-  queryHistoryFolder(connectionId: string): TreeNode | undefined {
+  /**
+   * The folder Query History (or MCP Query History) of a connection, once its level was read: the node to fire a change
+   * for after a run (a tool call).
+   */
+  queryHistoryFolder(connectionId: string, folder: RecordFolder = 'queryHistory'): TreeNode | undefined {
     const conn = this.connections.get(connectionId);
-    return conn?.cache.nodes.get(folderId(conn.node.id, 'queryHistory'));
+    return conn?.cache.nodes.get(folderId(conn.node.id, folder));
   }
 
   /**
@@ -630,7 +625,7 @@ export class CatalogTree {
           ...(this.deps.files && conn.profile.kind !== 'quack'
             ? [folderNode(node, { folder: 'files' })]
             : []),
-          ...(this.deps.queryHistory?.shown() ? [folderNode(node, { folder: 'queryHistory' })] : []),
+          ...historyFolders(node, this.deps),
           ...(this.deps.iceberg?.rows(conn.profile.id) ?? []).map((row) => icebergNode(node, row)),
           ...(await this.modules.folders(node, conn.profile)),
         ];

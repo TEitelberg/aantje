@@ -6,7 +6,7 @@ import { approximateCount, count, groupedPlural } from '../shell/numbers';
 import { TIME_TYPE } from './result-chart';
 
 /** What a column is to the statistics. */
-export type SummaryRole = 'number' | 'time' | 'text' | 'boolean' | 'other';
+export type SummaryRole = 'number' | 'time' | 'text' | 'boolean' | 'list' | 'other';
 
 /** One bar of a histogram: the values up to `upper` (DuckDB's bins hold the values up to their bound). */
 export interface Bin {
@@ -14,23 +14,55 @@ export interface Bin {
   readonly count: number;
 }
 
+/** A value of a column as DuckDB writes it as text, and the rows that hold it. */
+export interface ValueCount {
+  readonly value: string;
+  readonly count: number;
+  /** The value was longer than a tooltip shows and is cut: a click filters by its start, not exactly. */
+  readonly cut?: boolean;
+}
+
+/**
+ * What the slot above the lines shows, chosen by the extension from DuckDB's figures (the rules in docs/en/grid.md):
+ * `histogram` the bins of `histogram`; `bars` one bar per value of `values`, in the order of the values; `shares` one
+ * bar split by `values`, `other` and the NULLs, with a caption; `distinct` the count of distinct values, large; `empty`
+ * that the column has no value.
+ */
+export type Picture = 'histogram' | 'bars' | 'shares' | 'distinct' | 'empty';
+
+/** At most this many distinct values make a column a category, drawn value by value. */
+export const FEW_VALUES = 12;
+/** The most frequent values that a text column of more values shows, when they hold at least `TOP_SHARE` of its values. */
+export const TOP_VALUES = 3;
+export const TOP_SHARE = 0.5;
+
 export interface ColumnStats {
   readonly name: string;
   readonly type: string;
   readonly role: SummaryRole;
   /** How many values are NULL, counted over all rows. */
   readonly nulls: number;
-  /** Numbers, dates and times: the smallest and the largest value. Text: the first and the last in alphabetical order. */
+  /**
+   * Numbers, dates and times: the smallest and the largest value. Text: the first and the last in alphabetical order.
+   * Lists and arrays: the fewest and the most elements.
+   */
   readonly min?: string;
   readonly max?: string;
-  /** Numbers, dates and times: the average, as DuckDB's `avg` gives it (a date or time for a date or time). */
+  /** Numbers, dates and times: the average, as DuckDB's `avg` gives it (a date or time for a date or time). Lists: of the elements. */
   readonly avg?: string;
   /** Text: how many distinct values; DuckDB's estimate (HyperLogLog) when `estimated`. */
   readonly distinct?: number;
   readonly estimated?: boolean;
+  /** Numbers, dates and times: the bins of their values; lists and arrays: of their lengths. */
   readonly histogram?: readonly Bin[];
   /** Booleans: how many values are true and false. */
   readonly truth?: readonly [number, number];
+  /** What the slot above the lines shows; none leaves it empty. */
+  readonly picture?: Picture;
+  /** `bars` and `shares`: the values and their rows, `shares` the most frequent first. */
+  readonly values?: readonly ValueCount[];
+  /** `shares`: the rows of the values that `values` leaves out. */
+  readonly other?: number;
 }
 
 /** What the figures cover. */
@@ -39,6 +71,8 @@ export type SummaryCover =
   | { readonly kind: 'result'; readonly rows: number; readonly sample?: number }
   /** The whole table or view at a snapshot (undefined: the newest), in the read-only engine of the preview. */
   | { readonly kind: 'table'; readonly rows: number; readonly snapshot?: number; readonly sample?: number }
+  /** The whole file of the Files folder that Preview File shows, read again by the reader of its kind. */
+  | { readonly kind: 'file'; readonly rows: number; readonly sample?: number }
   /** Only the rows that the panel loaded, because the statement does more than read or its run was cancelled. */
   | { readonly kind: 'loaded'; readonly rows: number; readonly reason: 'writes' | 'cancelled' }
   /** The rows of a grid of changes (#161): what Show Changes, Show Rows Changed or Data Compare shows. */
@@ -69,7 +103,8 @@ export function roleOfType(type: string): SummaryRole {
   const kind = kindOf(type);
   if (kind === 'number') return 'number';
   if (kind === 'boolean') return 'boolean';
-  if (kind === 'nested') return 'other';
+  // Lists and arrays end in "[]" or "[n]"; structs, maps, unions and intervals have no picture.
+  if (kind === 'nested') return /\]$/.test(type) ? 'list' : 'other';
   return TIME_TYPE.test(type) || TIME_OF_DAY.test(type) ? 'time' : 'text';
 }
 
@@ -83,6 +118,8 @@ function coverRows(cover: SummaryCover): string {
       return `the whole result, ${rows}`;
     case 'table':
       return `the whole table at ${cover.snapshot === undefined ? 'the newest snapshot' : `snapshot ${cover.snapshot}`}, ${rows}`;
+    case 'file':
+      return `the whole file, ${rows}`;
     case 'loaded':
       return `the ${rows} that were loaded only`;
     case 'changes':
@@ -130,7 +167,7 @@ export interface Fact {
 const LABELS = ['Type', 'Nulls', 'Min', 'Max', 'Avg', 'Distinct', 'First', 'Last', 'True', 'False'] as const;
 
 /** A share in percent with one decimal at most; a share that rounds to 0 % or 100 % but is not says so. */
-function share(part: number, whole: number): string {
+export function share(part: number, whole: number): string {
   if (whole <= 0 || part <= 0) return '0%';
   if (part >= whole) return '100%';
   const percent = Number(((part / whole) * 100).toFixed(1));
@@ -169,21 +206,80 @@ export function facts(stats: ColumnStats, rows: number): Fact[] {
       add('True', stats.truth && count(stats.truth[0]));
       add('False', stats.truth && count(stats.truth[1]));
       break;
+    case 'list':
+      add('Min', stats.min && elements(stats.min));
+      add('Max', stats.max && elements(stats.max));
+      add('Avg', stats.avg && elements(stats.avg));
+      break;
     case 'other':
       break;
   }
   return lines;
 }
 
+/** A length of a list: `1 element`, `2.5 elements`. */
+const elements = (length: string): string => `${length} ${length === '1' ? 'element' : 'elements'}`;
+
+/** A part of a `bars` or `shares` picture with its share of the rows, for the bars, a caption, a tooltip and the Markdown. */
+export interface ValueShare {
+  /** A value of the column, the rows of all other values, or the NULLs. */
+  readonly kind: 'value' | 'other' | 'nulls';
+  /** The value as DuckDB writes it as text; `Other` and `NULL` for the other parts. */
+  readonly label: string;
+  readonly count: number;
+  /** `17%`, of all rows. */
+  readonly share: string;
+  /** The value was cut to what a tooltip shows. */
+  readonly cut?: boolean;
+}
+
+/**
+ * The parts of a `bars` or `shares` picture: its values, then for `shares` the other values and the NULLs, each with its
+ * share of the `rows`; the parts that hold no row are left out.
+ */
+export function valueShares(stats: ColumnStats, rows: number): ValueShare[] {
+  const parts: Omit<ValueShare, 'share'>[] = (stats.values ?? []).map(({ value, count: held, cut }) => ({
+    kind: 'value',
+    label: value,
+    count: held,
+    ...(cut === true ? { cut } : {}),
+  }));
+  if (stats.picture === 'shares') {
+    parts.push(
+      { kind: 'other', label: 'Other', count: stats.other ?? 0 },
+      { kind: 'nulls', label: 'NULL', count: stats.nulls },
+    );
+  }
+  return parts.filter((part) => part.count > 0).map((part) => ({ ...part, share: share(part.count, rows) }));
+}
+
+/** The values of a column in one line, for the Markdown: `Wien 17%, Bayern 17%, Other 66%`; empty without values. */
+function valuesLine(stats: ColumnStats, rows: number): string {
+  return stats.picture === 'bars' || stats.picture === 'shares'
+    ? valueShares(stats, rows)
+        .map(({ label, share: part }) => `${label} ${part}`)
+        .join(', ')
+    : '';
+}
+
 /** The statistics as Markdown: what they cover, then a table with a row per column and a column per line that occurs. */
 export function summaryMarkdown(summary: ColumnSummary): string {
+  const { rows: covered } = summary.cover;
   const columns = summary.columns.map((stats) => ({
     name: stats.name,
-    lines: new Map(facts(stats, summary.cover.rows).map(({ label, value }) => [label, value])),
+    lines: new Map(facts(stats, covered).map(({ label, value }) => [label, value])),
+    values: valuesLine(stats, covered),
   }));
   const used = LABELS.filter((label) => columns.some(({ lines }) => lines.has(label)));
-  const rows = columns.map(({ name, lines }) =>
-    markdownRow([name, ...used.map((label) => lines.get(label) ?? '')].map(markdownCell)),
+  // The values of the pictures in a last column, when a column has them.
+  const withValues = columns.some(({ values }) => values !== '');
+  const rows = columns.map(({ name, lines, values }) =>
+    markdownRow(
+      [name, ...used.map((label) => lines.get(label) ?? ''), ...(withValues ? [values] : [])].map(
+        markdownCell,
+      ),
+    ),
   );
-  return `${markdownCell(coverText(summary.cover))}\n\n${markdownHead(['Column', ...used])}${rows.map((row) => `${row}\n`).join('')}`;
+  const head = ['Column', ...used, ...(withValues ? ['Values'] : [])];
+  return `${markdownCell(coverText(summary.cover))}\n\n${markdownHead(head)}${rows.map((row) => `${row}\n`).join('')}`;
 }

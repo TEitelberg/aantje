@@ -2,6 +2,7 @@ import { isBelowDataPath } from '../catalog/locations';
 import { extensionFailure, scrubbed } from '../duckdb/messages';
 import { quackProblem } from '../duckdb/quack';
 import { AantjeError } from '../errors';
+import { withoutInvisible } from '../markdown';
 import { dataAdvice, otherPlaceCause, storageContextOf } from '../storage/diagnose';
 import type { StorageContext } from '../storage/diagnose';
 import type { DataAccess, TableRef } from './types';
@@ -93,6 +94,27 @@ export function dataError(
     `Cannot read the data of "${table.schema}.${table.table}": ${message}.${advice}`,
     options,
   );
+}
+
+/** The user-facing error for a failed read of a file of the Files folder (Preview File); free of secrets. */
+export function fileError(cause: unknown, phase: Phase, access: DataAccess, name: string): AantjeError {
+  const { line: message } = scrubbed(cause, secretsOf(access));
+  const where = { connectionId: access.profile.id };
+  const shown = withoutInvisible(name);
+  if (phase === 'extension') {
+    return extensionFailure(`A DuckDB extension that aantje needs to read "${shown}"`, message, where);
+  }
+  if (phase === 'setup') {
+    return new AantjeError('CONNECTION_FAILED', `Cannot open the DuckLake to read "${shown}": ${message}`, {
+      cause: new Error(message),
+      ...where,
+    });
+  }
+  const advice = /^(IO|HTTP) Error/.test(message) ? ` ${dataAdvice(storageContextOf(access.storage))}` : '';
+  return new AantjeError('QUERY_FAILED', `Cannot read "${shown}": ${message}.${advice}`, {
+    cause: new Error(message),
+    ...where,
+  });
 }
 
 /**

@@ -4,6 +4,8 @@ import type { Logger } from '../log';
 import type { ResolvedStorage } from '../storage/config';
 
 export const PREVIEW_LIMIT = 1000;
+/** The most rows that Preview File shows of a file of the Files folder (owner, 2026-12-03). */
+export const FILE_PREVIEW_LIMIT = 10_000;
 
 /** Plain (unquoted) names. */
 export interface TableRef {

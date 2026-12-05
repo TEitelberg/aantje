@@ -83,6 +83,7 @@ export async function readBelow(source: LevelSource, node: TreeNode): Promise<Tr
     case 'module':
       return [...(await source.module(node))];
     case 'connection':
+    case 'lakeFolder':
     case 'viewColumn':
     case 'macro':
     case 'detail':
@@ -225,6 +226,7 @@ async function readFolder(
     case 'history':
     case 'queryHistory':
     case 'favorites':
+    case 'mcpHistory':
     case 'files':
     case 'iceberg':
       return [];

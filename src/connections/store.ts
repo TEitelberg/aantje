@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { AantjeError } from '../errors';
 import type { StorageValues } from '../storage/config';
 import { StorageSecretStore } from '../storage/secrets';
+import type { ConnectionEnvironment } from './environment';
 import type { SecretsPort, SettingsPort } from './ports';
 import type { IdMemory } from './remembered-ids';
 import type { ConnectionProfile } from './profile';
@@ -126,6 +127,34 @@ export class ConnectionStore {
       await this.setStorageValues(profile, storageValues);
     } else {
       await this.storage.discardOrphan(profile.id, effectiveStorage(profile));
+    }
+  }
+
+  /**
+   * Moves the connection into a folder of the explorer (empty for none). Only its entry is written again, from the entry
+   * as the setting has it, so that a path with a leading `~` stays as it is written; an unchanged entry is not written.
+   */
+  async moveToFolder(id: string, folder: string): Promise<void> {
+    await this.rewrite(id, (current) => ({ ...current, folder: folder === '' ? undefined : folder }));
+  }
+
+  /**
+   * Gives the connection an environment, or none (Set Environment... of the explorer), written as `moveToFolder` writes
+   * the folder. A marking only: it reopens nothing.
+   */
+  async setEnvironment(id: string, environment: ConnectionEnvironment | undefined): Promise<void> {
+    await this.rewrite(id, (current) => ({ ...current, environment }));
+  }
+
+  // Writes only the entry of the connection again, from the entry as the setting has it; an unchanged entry is not written.
+  private async rewrite(
+    id: string,
+    change: (current: ConnectionProfile) => ConnectionProfile,
+  ): Promise<void> {
+    const { entries, index, current } = this.locate(id);
+    const next = toSettingEntry(change(current));
+    if (JSON.stringify(toSettingEntry(current)) !== JSON.stringify(next)) {
+      await this.settings.write(entries.map((entry, i) => (i === index ? next : entry)));
     }
   }
 

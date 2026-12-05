@@ -281,6 +281,46 @@ create-all.sql               every statement in the working order, with the head
 - **Inside the folder.** Every path is checked to stay below the chosen folder. Nothing is written through a symbolic link: when a path below the folder is one, or is a file where a folder belongs (or the other way round), the run stops before it writes anything.
 - **Existing files.** When files exist, one question for the whole run asks whether to overwrite them. Files that no selected object matches stay. The closing message lists the `.sql` files below the schema folders of the run that no object matches, so that a dropped object can be removed by hand.
 
+## Copy to Connection
+
+**Copy to Connection...** (group `3_copy` of the context menu, after Sync to Iceberg) on a table or a view writes the script that copies it, at the snapshot the tree shows, into a table of a connected connection: another lake, or its own under another schema or name. Nothing runs until you run the script.
+
+1. A pick of the target among the connected connections (the source's own marked `this connection`), then of the mode: **New Table**, **Replace** or **Append**.
+2. The schema of the target, read at its newest snapshot, the schema of the source's name proposed. For a new table the source's schema is offered as `new schema` when the target has none of that name, and the script creates it.
+3. For **New Table** the name, the source's proposed; a table or view of that name in the schema is refused. For **Replace** and **Append** a table of the schema, the one of the source's name proposed.
+4. The script opens in a new SQL document of the target. For a source of another connection the session of that document attaches the source read-only as `"source_lake"`, with its credentials and its storage secret limited to its data path, as Script as Update of Data Compare does ([Data Compare](compare.md#script-as-update-of-data-compare)); the script names no credential, and the session masks the secrets of both. A source of the target's own connection is read without an alias.
+
+The script is one transaction, with the commented call for a commit message ([Commit messages](sql-editor.md#commit-messages)):
+
+- **A table**, for New Table and Replace, gets the `CREATE TABLE` of Script as CREATE of the source under the target's name (columns, `NOT NULL`, defaults and the options of the table), then the partitioning and the sort order of the source, since the target is a DuckLake, and the comments, all before the rows, so that the files are written with the layout from the start. Then `INSERT INTO "<schema>"."<table>" SELECT * FROM "source_lake"."<schema>"."<table>" AT (VERSION => n)`.
+- **A view** becomes a table of its rows: `CREATE TABLE "<schema>"."<name>" AS SELECT * FROM "source_lake"."<schema>"."<view>" AT (VERSION => n)`; DuckDB reads the view and its tables at that snapshot.
+- **Replace** writes `DROP TABLE` of the target table as a comment above: remove the `-- ` to replace the table, and its `DROP` asks first when it runs ([TRUNCATE and DROP](sql-editor.md#truncate-and-drop)). Left as a comment, the `CREATE TABLE` fails on the existing table: the transaction is then aborted and writes nothing until you run `ROLLBACK` (or the session of the editor ends).
+- **Append** writes only the `INSERT`; its rows go in by the position of their columns, and a comment says that `INSERT INTO ... BY NAME` matches them by name.
+- **The rows go through this machine.** DuckDB on your machine reads them from the storage of the source and writes them to the storage of the target. For a table whose files hold 1 GB or more at the snapshot (the size from the catalog), a comment at the top says so and points to **Sync to Iceberg...** ([Sync to Iceberg](iceberg.md)).
+- Text that comes from the catalog (defaults, sort expressions) goes through the tokenizer check of the other scripts: a statement whose copied text is not shown to be closed becomes a comment with a note, and so does the `INSERT` that needs the table.
+
+```sql
+-- Copies the table "gold"."fact_sales" of "prod" at snapshot 412 into the new table "gold"."fact_sales" of "dev". Nothing has run: read the statements and run them in a read/write SQL session.
+-- The session of this document has the source connection "prod" attached read-only as "source_lake", with its credentials; the script names no credential.
+
+BEGIN TRANSACTION;
+-- CALL lake.set_commit_message(NULL, 'Copy of "gold"."fact_sales" of prod at snapshot 412');
+CREATE TABLE "gold"."fact_sales" (
+  "id" INTEGER NOT NULL,
+  "region" VARCHAR DEFAULT 'none',
+  "amount" DECIMAL(10,2)
+);
+ALTER TABLE "gold"."fact_sales" SET PARTITIONED BY ("region");
+-- The sort expressions come from the catalog: read them before running.
+ALTER TABLE "gold"."fact_sales" SET SORTED BY (id DESC NULLS LAST);
+COMMENT ON TABLE "gold"."fact_sales" IS 'Sales';
+INSERT INTO "gold"."fact_sales"
+SELECT * FROM "source_lake"."gold"."fact_sales" AT (VERSION => 412);
+COMMIT;
+```
+
+The code is in `src/copy-table/`.
+
 ## Rename
 
 **Rename...** (`aantje.renameObject`) in the **Script as** submenu of a table, a view and a top-level column of a table writes the rename together with the changes of every view and macro that names the old name, because DuckLake keeps the SQL of views and macros as text: a rename alone breaks them silently. A field of a struct is renamed with Script as ALTER; the command says so.

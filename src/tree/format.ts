@@ -21,6 +21,8 @@ import { codeBlock, inlineCode, markdownText, withoutInvisible } from '../markdo
 import { count, formatBytes, formatDuration } from '../shell/numbers';
 import { describeAction } from '../catalog/changes';
 import { describeChanges, formatUtc } from '../snapshot';
+import { isObject } from '../guards';
+import type { CallStatus, McpHistoryEntry } from '../mcp/history';
 import type { Favorite, HistoryEntry, HistoryStatus } from '../sql/history';
 import type { ConnectionNotice, ConnectionState } from './refs';
 
@@ -54,6 +56,7 @@ export function connectionTooltip(
       : profile.kind === 'quack'
         ? `Server: ${inlineCode(`${profile.host}:${profile.port}`)}`
         : `File: ${inlineCode(profile.path)}`,
+    ...(profile.environment === undefined ? [] : [`Environment: ${markdownText(profile.environment.label)}`]),
   ];
   if (state.status === 'connected') {
     if (state.specVersion) {
@@ -304,7 +307,7 @@ const localDay = (date: Date): string =>
 const localTime = (date: Date): string => `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 
 /** The local time it started (with the day unless it is `now`'s) and how long it ran. */
-export function queryDescription(entry: HistoryEntry, now: number): string {
+export function queryDescription(entry: Pick<HistoryEntry, 'startedAt' | 'elapsedMs'>, now: number): string {
   const started = new Date(entry.startedAt);
   const day = localDay(started) === localDay(new Date(now)) ? '' : `${localDay(started)} `;
   return `${day}${localTime(started)} · ${formatDuration(entry.elapsedMs)}`;
@@ -316,25 +319,94 @@ const STATUS_TEXT: Readonly<Record<HistoryStatus, string>> = {
   cancelled: 'cancelled',
 };
 
+// The start in local time, to the second, and the duration of a statement or a tool call.
+function timeLines(entry: Pick<HistoryEntry, 'startedAt' | 'elapsedMs'>): string[] {
+  const started = new Date(entry.startedAt);
+  return [
+    `Started: ${localDay(started)} ${localTime(started)}:${pad(started.getSeconds())} (local time)`,
+    `Duration: ${formatDuration(entry.elapsedMs)}`,
+  ];
+}
+
+const rowLines = (entry: Pick<HistoryEntry, 'rows' | 'partial'>): string[] =>
+  entry.rows === undefined
+    ? []
+    : [`Rows returned: ${count(entry.rows)}${entry.partial ? ' (more rows exist)' : ''}`];
+
 /** The whole statement as code, when and how long it ran, its rows and status, and the error of a failure. */
 export function queryTooltip(entry: HistoryEntry): string {
-  const started = new Date(entry.startedAt);
-  const rows =
-    entry.rows === undefined
-      ? []
-      : [`Rows returned: ${count(entry.rows)}${entry.partial ? ' (more rows exist)' : ''}`];
   return blocks(
     codeBlock(entry.sql, 'sql'),
     entry.cut && 'The statement is longer than 64 KiB; only its start is stored.',
     list([
-      `Started: ${localDay(started)} ${localTime(started)}:${pad(started.getSeconds())} (local time)`,
-      `Duration: ${formatDuration(entry.elapsedMs)}`,
-      ...rows,
+      ...timeLines(entry),
+      ...rowLines(entry),
       ...(entry.changed === undefined ? [] : [`Rows changed: ${count(entry.changed)}`]),
       ...Object.entries(entry.parameters ?? {}).map(
         ([name, value]) => `Parameter ${inlineCode(name)}: ${value === '' ? '(empty)' : inlineCode(value)}`,
       ),
       `Status: ${STATUS_TEXT[entry.status]}`,
+    ]),
+    entry.error && `Error: ${markdownText(entry.error)}`,
+  );
+}
+
+export const MCP_HISTORY_TOOLTIP =
+  "The tool calls of AI assistants on this connection through aantje's MCP server, on this machine, newest first. A call that names no connection, or one that is not connected, is only in the output channel.";
+
+/** The arguments of a stored call, parsed; undefined when they were cut and no longer read as JSON. */
+function parsedArgs(args: string | undefined): unknown {
+  try {
+    return args === undefined ? {} : (JSON.parse(args) as unknown);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The label of a tool call: its statement as `queryLabel` shows it; for a tool without one, the tool and its arguments
+ * as `name: value`, without the connection that the folder names.
+ */
+export function mcpCallLabel(entry: McpHistoryEntry): string {
+  if (entry.sql !== undefined) return queryLabel(entry.sql);
+  const args = parsedArgs(entry.args);
+  const text = isObject(args)
+    ? Object.entries(args)
+        .filter(([name]) => name !== 'connection')
+        .map(([name, value]) => `${name}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
+        .join(', ')
+    : (entry.args ?? '');
+  return queryLabel(text === '' ? entry.tool : `${entry.tool} ${text}`);
+}
+
+/** The tool (when the label is its statement), the client, the local time it started and the duration. */
+export function mcpCallDescription(entry: McpHistoryEntry, now: number): string {
+  return [entry.sql === undefined ? '' : entry.tool, entry.client ?? '', queryDescription(entry, now)]
+    .map((part) => withoutInvisible(part, ' '))
+    .filter((part) => part !== '')
+    .join(' · ');
+}
+
+const CALL_STATUS_TEXT: Readonly<Record<CallStatus, string>> = {
+  ...STATUS_TEXT,
+  refused: 'refused by aantje',
+};
+
+/** The statement or the arguments as code, the tool, the client, when and how long, its rows and status, the error. */
+export function mcpCallTooltip(entry: McpHistoryEntry): string {
+  const args = parsedArgs(entry.args);
+  return blocks(
+    entry.sql === undefined
+      ? codeBlock(args === undefined ? (entry.args ?? '') : JSON.stringify(args, null, 2), 'json')
+      : codeBlock(entry.sql, 'sql'),
+    entry.cut &&
+      `The ${entry.sql === undefined ? 'arguments are' : 'statement is'} longer than 64 KiB; only the start is stored.`,
+    list([
+      `Tool: ${inlineCode(entry.tool)}`,
+      ...(entry.client === undefined ? [] : [`Client: ${markdownText(entry.client)}`]),
+      ...timeLines(entry),
+      ...rowLines(entry),
+      `Status: ${CALL_STATUS_TEXT[entry.status]}`,
     ]),
     entry.error && `Error: ${markdownText(entry.error)}`,
   );

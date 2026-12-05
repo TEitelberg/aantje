@@ -329,7 +329,7 @@ function stored(ran: RanStatement, mask: (text: string) => string): Omit<History
 }
 
 /** The longest start of the text that has at most `limit` bytes in UTF-8, without splitting a character. */
-function cutToBytes(text: string, limit: number): string {
+export function cutToBytes(text: string, limit: number): string {
   if (Buffer.byteLength(text) <= limit) return text;
   let bytes = 0;
   let end = 0;

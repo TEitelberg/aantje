@@ -13,6 +13,14 @@ export interface TreeConnection {
   readonly kind: ConnectionKind | 'module';
 }
 
+/** A mark of a module on a table of the lake (OptionalTree.tableMarks). */
+export interface TableMark {
+  /** A word of small letters, at the end of the context value of the table. */
+  readonly word: string;
+  /** A line for the tooltip of the table. */
+  readonly line: string;
+}
+
 /** What the optional modules give the explorer. */
 export interface OptionalTree {
   /** The folders to show below a connected connection, after its own; `parent` is the node of the connection. */
@@ -32,6 +40,13 @@ export interface OptionalTree {
    * Undefined for a table that the module has nothing of.
    */
   tableLine?(connectionId: string, schema: string, table: string): string | undefined;
+  /**
+   * The marks of a module on a table of the lake, from what it already knows (it reads nothing here): each a word that the
+   * explorer puts at the end of the context value of the table (`table.gated`), after `.linked`, so that a menu of the
+   * module can match the table, and a line for its tooltip. Unlike `tableLine` a mark does not make the table linked. The
+   * menus of the core accept every mark that a module uses (`(\\.gated)?`).
+   */
+  tableMarks?(connectionId: string, schema: string, table: string): readonly TableMark[];
   /**
    * Whether the table of the lake is to stand out, from what the module already knows (it reads nothing here): what it
    * has of the table may no longer fit it. The explorer colours the icon of the table; the line of `tableLine` says why.

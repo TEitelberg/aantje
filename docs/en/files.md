@@ -4,21 +4,22 @@ The folder **Files** below a connected connection browses the storage of the lak
 
 ## Code
 
-| File                                                       | Job                                                                                                                        |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `src/files/source.ts`                                      | `FilesPort`: the roots of a connection and one level below a root, for the tree.                                           |
-| `src/files/place.ts`                                       | The default root of a data path, whether a root lies on the storage of the connection, directory keys.                     |
-| `src/files/listing.ts`                                     | One level: the listing that fits the storage, hidden directories left out, sorted, at most 1000 shown.                     |
-| `src/files/local.ts`                                       | A level of a local folder, only below its root.                                                                            |
-| `src/files/s3.ts`, `src/files/sigv4.ts`                    | ListObjectsV2 with the delimiter `/`, signed with Signature Version 4.                                                     |
-| `src/files/azure.ts`, `src/files/azure-auth.ts`            | List Paths of the DFS API, List Blobs with the delimiter `/`; bearer token, SAS or Shared Key.                             |
-| `src/files/aws-chain.ts`                                   | The keys of an AWS credential chain, resolved by the engine.                                                               |
-| `src/files/azure-token.ts`, `src/files/entra.ts`           | The Entra token of an Azure or OneLake service principal: client secret or certificate; kept until shortly before its end. |
-| `src/files/azure-chain.ts`                                 | The Azure credential chain: environment, workload identity, managed identity, Azure CLI.                                   |
-| `src/files/http.ts`                                        | One request with a time limit and no redirect; the error of the storage as one line.                                       |
-| `src/files/kinds.ts`, `src/files/scripts.ts`               | The file kinds DuckDB reads and their readers; the import scripts.                                                         |
-| `src/files/import-flow.ts`, `src/files/commands.vscode.ts` | The questions of the import commands and the walk down the subfolders; Copy Path, Refresh and the import commands.         |
-| `src/tree/files.ts`                                        | The levels below the folder Files in the tree.                                                                             |
+| File                                                           | Job                                                                                                                        |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `src/files/source.ts`                                          | `FilesPort`: the roots of a connection and one level below a root, for the tree.                                           |
+| `src/files/place.ts`                                           | The default root of a data path, whether a root lies on the storage of the connection, directory keys.                     |
+| `src/files/listing.ts`                                         | One level: the listing that fits the storage, hidden directories left out, sorted, at most 1000 shown.                     |
+| `src/files/local.ts`                                           | A level of a local folder, only below its root.                                                                            |
+| `src/files/s3.ts`, `src/files/sigv4.ts`                        | ListObjectsV2 with the delimiter `/`, signed with Signature Version 4.                                                     |
+| `src/files/azure.ts`, `src/files/azure-auth.ts`                | List Paths of the DFS API, List Blobs with the delimiter `/`; bearer token, SAS or Shared Key.                             |
+| `src/files/aws-chain.ts`                                       | The keys of an AWS credential chain, resolved by the engine.                                                               |
+| `src/files/azure-token.ts`, `src/files/entra.ts`               | The Entra token of an Azure or OneLake service principal: client secret or certificate; kept until shortly before its end. |
+| `src/files/azure-chain.ts`                                     | The Azure credential chain: environment, workload identity, managed identity, Azure CLI.                                   |
+| `src/files/http.ts`                                            | One request with a time limit and no redirect; the error of the storage as one line.                                       |
+| `src/files/kinds.ts`, `src/files/scripts.ts`                   | The file kinds DuckDB reads and their readers; the import scripts.                                                         |
+| `src/files/import-flow.ts`, `src/files/commands.vscode.ts`     | The questions of the import commands and the walk down the subfolders; Copy Path, Refresh and the import commands.         |
+| `src/tree/files.ts`                                            | The levels below the folder Files in the tree.                                                                             |
+| `src/data/file-read.ts`, `previewFile` in `src/data/engine.ts` | Preview File: the reader of the kind on the path, and the read of its first rows in the read-only engine of the lake.      |
 
 ## In the tree
 
@@ -35,6 +36,7 @@ Lake                               duckdb · DuckLake 1.1 · @56
       raw
       readme.txt                   2 KB · 2026-10-01 09:00
   Query History
+  MCP Query History
 ```
 
 - **Files** follows **Snapshots**, and **Query History** comes after it. A Quack connection has no Files folder: the Quack server reads the files there, not aantje.
@@ -102,9 +104,10 @@ DuckDB's `glob()` lists files, not folders, and on S3 even `glob('s3://bucket/*'
 | **Copy Path**                               | a root, a folder, a file                 |
 | **Script as Import into New Table...**      | a root, a folder, a file of a kind below |
 | **Script as Insert into Existing Table...** | a root, a folder, a file of a kind below |
+| **Preview File**                            | a file of a kind below                   |
 | **Inspect Parquet File**                    | a `.parquet` file                        |
 
-The kinds of file that get the import entries (the letter case of the name does not matter); other files get Copy Path only. A Parquet file also gets **Inspect Parquet File**, which opens its footer in the [Parquet inspector](parquet-inspector.md):
+The kinds of file that get the import entries and **Preview File** (the letter case of the name does not matter); other files get Copy Path only. A Parquet file also gets **Inspect Parquet File**, which opens its footer in the [Parquet inspector](parquet-inspector.md):
 
 | Kind     | Ends with                                     | Reader                                                           |
 | -------- | --------------------------------------------- | ---------------------------------------------------------------- |
@@ -112,6 +115,8 @@ The kinds of file that get the import entries (the letter case of the name does 
 | Parquet  | `.parquet`                                    | `read_parquet`                                                   |
 | JSON     | `.json`, `.jsonl`, `.ndjson`, also with `.gz` | `read_json`                                                      |
 | Excel    | `.xlsx`                                       | `read_xlsx`; the script starts with `INSTALL excel; LOAD excel;` |
+
+**Preview File** shows the first 10,000 rows of the file (`FILE_PREVIEW_LIMIT`) in the [data grid](grid.md), like **Select Top 1000 Rows** a table, read by the reader of its kind (`SELECT * FROM read_csv('<path>') LIMIT 10001`) in a private in-memory DuckDB with the lake attached read-only and signed in with the storage of the connection, as Inspect Parquet File reads its footer. An Excel file loads the extension `excel` first. There is one grid per connection and file, titled `<file name> (top 10000) · <connection>`, with `Top 10,000 rows`, the path and the connection under the title; the status line says when the file has more rows. **Column Statistics** covers the whole file, which DuckDB reads again for it.
 
 **Script as Import into New Table...** asks for the schema of the lake and proposes the name of the file, without its ending, as the name of the table:
 
@@ -187,10 +192,10 @@ Every script opens as a new, unsaved SQL document bound to the connection. Nothi
 File and folder names are data of whoever writes to the storage.
 
 - A label shows the name as text (`visibleLine`: no control or format character, white space on one line); pickers show names through `pickerLabel`, the status bar through `withoutIcons`; tooltips put the path in a code span.
-- In a script a path is only a quoted literal (`quoteLiteral`). In a single-file script the glob characters of the path are escaped (`escapeGlob`: `*`, `?` and `[` become `[*]`, `[?]` and `[[]`), so `a*b.csv` reads exactly that file and not `axb.csv`. A folder pattern escapes the folder the same way, and the key of a Hive level in it.
+- In a script, and in the statement of Preview File, a path is only a quoted literal (`quoteLiteral`). In a single-file script the glob characters of the path are escaped (`escapeGlob`: `*`, `?` and `[` become `[*]`, `[?]` and `[[]`), so `a*b.csv` reads exactly that file and not `axb.csv`. A folder pattern escapes the folder the same way, and the key of a Hive level in it.
 - The proposed table name is a quoted identifier, and so are the key of a Hive folder and the column of a level (`quoteIdentifier`); no name of a file or folder appears in a comment of a script.
 - A local root lists only below itself: the folder and each link in it are resolved, and a folder or link that resolves outside the root is not listed.
 
 ## Not in this feature
 
-A preview of a file, taking over Parquet files without a copy (`ducklake_add_data_files`), Delta and Iceberg folders, Avro and spatial formats, writing to the storage.
+Taking over Parquet files without a copy (`ducklake_add_data_files`), Delta and Iceberg folders, Avro and spatial formats, writing to the storage.
