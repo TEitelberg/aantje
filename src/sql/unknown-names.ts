@@ -240,7 +240,8 @@ function schemaOf(catalog: string, schema: string, lookup: Lookup, env: Env): st
   if (catalog !== '') return sameIdentifier(catalog, lookup.lake) ? lookup.schema(schema)?.name : undefined;
   if (env.qualifiedOnly) return undefined;
   if (schema === '') return lookup.schema(DEFAULT_SCHEMA)?.name;
-  if (OTHER_CATALOGS.has(foldIdentifier(schema))) return undefined;
+  // A database in memory is the catalog memory itself (#512).
+  if (OTHER_CATALOGS.has(foldIdentifier(schema)) && !sameIdentifier(schema, lookup.lake)) return undefined;
   const own = lookup.schema(schema)?.name;
   return own ?? (sameIdentifier(schema, lookup.lake) ? lookup.schema(DEFAULT_SCHEMA)?.name : undefined);
 }

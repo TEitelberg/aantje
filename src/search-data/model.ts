@@ -79,6 +79,8 @@ export interface SearchData {
   readonly snapshot: number;
   /** The tree was pinned to the snapshot: Open reads the table at it. */
   readonly pinned: boolean;
+  /** A DuckDB database without DuckLake (#512): `snapshot` only counts its reads, and it has no data files. */
+  readonly plain?: true;
   readonly options: SearchOptions;
   /** ISO 8601 UTC. */
   readonly startedAt: string;
@@ -103,7 +105,7 @@ export const VALUE_CHARS = 120;
 
 /** A new search: nothing searched yet. */
 export function runningData(
-  start: Pick<SearchData, 'connection' | 'scope' | 'snapshot' | 'pinned' | 'options' | 'tables'>,
+  start: Pick<SearchData, 'connection' | 'scope' | 'snapshot' | 'pinned' | 'plain' | 'options' | 'tables'>,
   startedAt: string,
 ): SearchData {
   return { ...start, startedAt, status: 'running', searched: 0, skipped: 0, hits: [], notSearched: [] };
@@ -181,13 +183,15 @@ export function optionsText(options: SearchOptions): string {
 export const sizeOf = (tables: readonly Pick<SearchTable, 'sizeBytes'>[]): number =>
   tables.reduce((sum, table) => sum + table.sizeBytes, 0);
 
-/** `12 tables, 3.4 GB of data files`. */
-export const costText = (tables: readonly Pick<SearchTable, 'sizeBytes'>[]): string =>
-  `${groupedPlural(tables.length, 'table')}, ${formatBytes(sizeOf(tables))} of data files`;
+/** `12 tables, 3.4 GB of data files`; only the tables of a DuckDB database without DuckLake. */
+export const costText = (tables: readonly Pick<SearchTable, 'sizeBytes'>[], plain = false): string =>
+  plain
+    ? groupedPlural(tables.length, 'table')
+    : `${groupedPlural(tables.length, 'table')}, ${formatBytes(sizeOf(tables))} of data files`;
 
 /** The line below the heading: what is searched for, how, where and when. */
 export const subtitleText = (data: SearchData): string =>
-  `${data.connection} · ${optionsText(data.options)} · ${costText(data.tables)} · @${data.snapshot}${data.pinned ? ' (pinned)' : ''} · started ${formatUtc(data.startedAt)}`;
+  `${data.connection} · ${optionsText(data.options)} · ${costText(data.tables, data.plain)}${data.plain ? '' : ` · @${data.snapshot}${data.pinned ? ' (pinned)' : ''}`} · started ${formatUtc(data.startedAt)}`;
 
 /** The tables that are done, searched or not. */
 export const doneCount = (data: SearchData): number => data.searched + data.skipped + data.notSearched.length;

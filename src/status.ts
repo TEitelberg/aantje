@@ -1,5 +1,6 @@
 import { withEnvironment } from './connections/environment';
 import type { ConnectionEnvironment } from './connections/environment';
+import { plainFacts } from './tree/format';
 import type { ConnectionState } from './tree/refs';
 
 /** The tree's state of one connection, plus the name to show. */
@@ -54,6 +55,13 @@ export function activeProfile<Profile extends { readonly id: string }>(
 }
 
 function connectedContent(name: string, state: StatusBarState): StatusBarContent {
+  if (state.plain) {
+    // A DuckDB database without DuckLake has no snapshot to select (#512).
+    return {
+      text: [`${duckIcon(state.readOnly)} ${name}`, ...plainFacts(state.plain)].join(' · '),
+      tooltip: `${name}: a DuckDB database without DuckLake${state.plain.inMemory ? ', in memory' : ''}.`,
+    };
+  }
   const latest = state.latestSnapshot === undefined ? '' : ` (@${state.latestSnapshot})`;
   const version = state.specVersion === undefined ? [] : [`DuckLake ${state.specVersion}`];
   const [shown, tooltip] =

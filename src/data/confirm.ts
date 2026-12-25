@@ -48,9 +48,14 @@ export function viewConfirmation(
     key: string,
     asker: string | undefined,
   ): Promise<void> => {
+    const plain = profile.kind === 'plain';
+    const where = plain ? 'database' : 'catalog';
+    const refused = plain
+      ? 'a view whose SQL is assembled while it runs'
+      : 'a view that calls the maintenance functions of DuckLake';
     const accepted = await deps.ask({
-      message: `${asker === undefined ? '' : `${asker} asks. `}A view or macro runs the SQL that is stored in the catalog of "${profile.name}", with your rights on this machine: it can read files and use the network. aantje refuses a view that calls the maintenance functions of DuckLake when it shows the rows, resolves the columns or creates a notebook, but this is no sandbox, and a view that SQL of yours touches in the SQL editor is not checked. Resolve views only for catalogs that you trust.`,
-      detail: `Catalog: ${targetOf(profile)}\nYou are asked again when the connection points to another place.`,
+      message: `${asker === undefined ? '' : `${asker} asks. `}A view or macro runs the SQL that is stored in the ${where} of "${profile.name}", with your rights on this machine: it can read files and use the network. aantje refuses ${refused} when it shows the rows, resolves the columns or creates a notebook, but this is no sandbox, and a view that SQL of yours touches in the SQL editor is not checked. Resolve views only for ${where}s that you trust.`,
+      detail: `${plain ? 'Database' : 'Catalog'}: ${targetOf(profile)}\nYou are asked again when the connection points to another place.`,
       accept: 'Trust and Resolve Views',
     });
     if (!accepted) {

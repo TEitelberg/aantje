@@ -10,7 +10,10 @@ import type { Tokenize } from '../ddl-script/check';
 import type { GridPanels } from '../grid/grid.vscode';
 import type { GridHeading } from '../grid/protocol';
 import { reportHeading } from '../shell/report-heading';
+import { AantjeError } from '../errors';
 import { buildNotebook } from '../notebook/build';
+import { buildPlainNotebook } from '../notebook/plain';
+import type { DataFrameLibrary } from '../notebook/python';
 import { openNotebook } from '../notebook/open.vscode';
 import { timeTravelUi } from '../pick.vscode';
 import { withCancel } from '../progress.vscode';
@@ -84,6 +87,8 @@ interface DataActionsEnv {
   readonly viewsTrusted: (profile: ConnectionProfile) => boolean;
   /** Asks to trust the connection's views (records it) or throws `ABORTED`; used to retry a refused view read. */
   readonly confirmViews: (profile: ConnectionProfile) => Promise<void>;
+  /** Asks for the library of the DataFrame of a notebook (#557); undefined when the user cancels. Pandas without it. */
+  readonly pickDataFrame?: () => Promise<DataFrameLibrary | undefined>;
 }
 
 export function createDataActions(env: DataActionsEnv): DataActions {
@@ -105,13 +110,17 @@ export function createDataActions(env: DataActionsEnv): DataActions {
       read(target, snapshot, `Summarizing the columns of ${name}...`, (access, signal) =>
         summarizeRelation(access, relation.table, AbortSignal.any([signal, cancel])),
       );
+    const lake = profile.kind !== 'plain';
     env.grid.show(
       gridKey(relation, snapshot),
-      gridTitle(relation, profile.name, snapshot, data.limit),
+      gridTitle(relation, profile.name, snapshot, data.limit, lake),
       data,
       summarize,
       undefined,
-      { connection: profile.name, snapshot: snapshot === undefined ? 'latest' : `@${snapshot}` },
+      {
+        connection: profile.name,
+        ...(lake ? { snapshot: snapshot === undefined ? 'latest' : `@${snapshot}` } : {}),
+      },
     );
   };
 
@@ -162,6 +171,14 @@ export function createDataActions(env: DataActionsEnv): DataActions {
 
   const createNotebook: DataActions['createNotebook'] = async (target, pinned, shown) => {
     const { relation, profile } = target;
+    if (profile.kind === 'plain' && profile.path === undefined) {
+      throw new AantjeError(
+        'QUERY_FAILED',
+        `The database of "${profile.name}" lives in memory, in this window only: a notebook has no file to open.`,
+      );
+    }
+    const frame = env.pickDataFrame ? await env.pickDataFrame() : 'pandas';
+    if (frame === undefined) return;
     const { s3, extensionDirectory } = readDataSettings();
     // The guard of the preview runs first: the notebook hands the relation to the Python kernel of the user, which would
     // run a view that calls the maintenance functions of DuckLake, or read a name that two relations share.
@@ -169,6 +186,20 @@ export function createDataActions(env: DataActionsEnv): DataActions {
     await read(target, pinned, `Checking ${name}...`, (access, signal) =>
       checkRelation(access, relation.table, signal),
     );
+    if (profile.kind === 'plain') {
+      await openNotebook(
+        buildPlainNotebook({
+          connectionName: profile.name,
+          path: profile.path ?? '',
+          readOnly: profile.readOnly === true,
+          table: relation.table,
+          frame,
+          extensionDirectory,
+          generatedOn: new Date().toISOString().slice(0, 10),
+        }),
+      );
+      return;
+    }
     await openNotebook(
       buildNotebook({
         connectionName: profile.name,
@@ -178,6 +209,7 @@ export function createDataActions(env: DataActionsEnv): DataActions {
         shownSnapshot: shown,
         s3,
         storage: effectiveStorage(profile),
+        frame,
         extensionDirectory,
         generatedOn: new Date().toISOString().slice(0, 10),
       }),

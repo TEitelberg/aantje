@@ -46,7 +46,7 @@ import {
 } from './script-templates/new-objects';
 import { alterTable, createTable, insertTable, tableSelect } from './script-templates/table';
 import { byName } from './order';
-import type { ChangedTable, NodeRef } from './tree/refs';
+import type { ChangedTable, FolderRef, IndexRef, NodeRef } from './tree/refs';
 
 /** The five entries of the **Script as** submenu; only a table has INSERT. */
 export type ScriptVerb = 'select' | 'insert' | 'create' | 'alter' | 'drop';
@@ -77,11 +77,14 @@ interface Refs {
   readonly 'folder.snapshots': Folder<'snapshots'>;
   readonly snapshot: Ref<'snapshot'>;
   readonly 'detail.table': Ref<'detail'> & { readonly change: ChangedTable };
+  readonly 'folder.constraints': Folder<'constraints'>;
+  readonly 'folder.indexes': Folder<'indexes'>;
+  readonly 'detail.index': Ref<'detail'> & { readonly index: IndexRef };
 }
 
 export type ScriptKind = keyof Refs;
 
-const MAIN_STAYS = 'aantje writes no DROP of the schema main: it is the default schema of the lake.';
+const MAIN_STAYS = 'aantje writes no DROP of the schema main: it is the default schema of the catalog.';
 
 /** The generators of the **Script as** entries of each node kind. */
 export const SCRIPTS: { readonly [K in ScriptKind]: Verbs<Refs[K]> } = {
@@ -151,7 +154,7 @@ export const SCRIPTS: { readonly [K in ScriptKind]: Verbs<Refs[K]> } = {
       }
       const drops = dropsAt(tree, ref.connectionId);
       return [
-        `-- Drops the schema. It must be empty: DuckLake refuses otherwise. ${RUN}`,
+        `-- Drops the schema. It must be empty: DROP SCHEMA refuses otherwise. ${RUN}`,
         ...drops.note,
         drops.statement(dropStatement('SCHEMA', ref.schema.name)),
         '-- Drops the schema and everything in it',
@@ -324,7 +327,38 @@ export const SCRIPTS: { readonly [K in ScriptKind]: Verbs<Refs[K]> } = {
   'folder.snapshots': { select: selectSnapshots },
   snapshot: { select: (_tree, ref) => selectSnapshot(ref) },
   'detail.table': { select: (_tree, ref) => selectChange(ref) },
+  // The keys and indexes of a table of a DuckDB database without DuckLake (#553): DuckDB keeps the `CREATE INDEX`.
+  'folder.constraints': { select: tableSelect },
+  'folder.indexes': { select: tableSelect },
+  'detail.index': {
+    select: (tree, ref) => tableSelect(tree, { connectionId: ref.connectionId, ...ref.index }),
+    create: (_tree, { index: { index } }) =>
+      index.sql ?? `-- DuckDB keeps no CREATE INDEX of the index ${index.name}.`,
+    drop: (tree, ref) =>
+      dropScript(
+        'index',
+        tree,
+        ref.connectionId,
+        `DROP INDEX ${qualifiedName(ref.index.schema.name, ref.index.index.name)};`,
+      ),
+  },
 };
+
+// The Query Histories hold statements, Files the storage, an Iceberg row a copy and Attached Databases the databases of
+// others (#552), not objects of the catalog: no Script as.
+type ScriptFolder = Exclude<
+  FolderRef['folder'],
+  'queryHistory' | 'favorites' | 'mcpHistory' | 'files' | 'iceberg' | 'attached'
+>;
+const NO_SCRIPTS: ReadonlySet<FolderRef['folder']> = new Set([
+  'queryHistory',
+  'favorites',
+  'mcpHistory',
+  'files',
+  'iceberg',
+  'attached',
+]);
+const hasScripts = (folder: FolderRef['folder']): folder is ScriptFolder => !NO_SCRIPTS.has(folder);
 
 /** The `contextValue` the tree gives the node, when its kind has scripts. */
 export function scriptKindOf(ref: NodeRef): ScriptKind | undefined {
@@ -334,16 +368,11 @@ export function scriptKindOf(ref: NodeRef): ScriptKind | undefined {
     case 'column':
       return ref.member ? 'column.member' : 'column';
     case 'folder':
-      // The Query Histories hold statements, Files the storage and an Iceberg row a copy, not catalog objects: no Script as.
-      return ref.folder === 'queryHistory' ||
-        ref.folder === 'favorites' ||
-        ref.folder === 'mcpHistory' ||
-        ref.folder === 'files' ||
-        ref.folder === 'iceberg'
-        ? undefined
-        : `folder.${ref.folder}`;
+      return hasScripts(ref.folder) ? `folder.${ref.folder}` : undefined;
     case 'detail':
-      return ref.change ? 'detail.table' : undefined;
+      return ref.index ? 'detail.index' : ref.change ? 'detail.table' : undefined;
+    // An attached database is not the connection's (#552): the scripts would name the connection's database.
+    case 'attached':
     case 'query':
     case 'message':
     case 'fileFolder':

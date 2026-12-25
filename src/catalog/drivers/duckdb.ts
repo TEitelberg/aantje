@@ -32,7 +32,22 @@ export async function openDuckdb({ path, statementTimeoutMs }: DuckdbOptions): P
   }).catch((cause: unknown) => {
     throw openError(path, cause);
   });
+  return connectionDriver(engine, () => instance.connect(), {
+    statementTimeoutMs,
+    release: () => instance.closeSync(),
+  });
+}
 
+/**
+ * A driver whose queries each run on a connection of their own from `connect`, so that an interrupt cannot hit another
+ * query; `release` runs once at `close`, after the running queries ended (the catalog file closes its instance there,
+ * a `plain` database keeps its instance, which other parts of the extension use).
+ */
+export function connectionDriver(
+  engine: Engine,
+  connect: () => Promise<Duckdb.DuckDBConnection>,
+  { statementTimeoutMs, release }: { readonly statementTimeoutMs?: number; readonly release?: () => void },
+): Driver {
   const shutdown = new AbortController();
   const inflight = new Set<Promise<unknown>>();
 
@@ -40,7 +55,7 @@ export async function openDuckdb({ path, statementTimeoutMs }: DuckdbOptions): P
     const { cancel, cancelled } = queryLimits(shutdown.signal, signal, statementTimeoutMs);
     if (cancel.aborted) throw cancelled();
 
-    const connection = await instance.connect();
+    const connection = await connect();
     let stopInterrupt: (() => void) | undefined;
     const interrupt = (): void => {
       connection.interrupt();
@@ -72,16 +87,17 @@ export async function openDuckdb({ path, statementTimeoutMs }: DuckdbOptions): P
       return track(inflight, execute(sql, params, options?.signal));
     },
     async close(): Promise<void> {
+      if (shutdown.signal.aborted) return;
       shutdown.abort();
       await Promise.allSettled(inflight);
-      instance.closeSync();
+      release?.();
     },
   };
 }
 
 // On Windows DuckDB's exclusive write handle blocks plain readers (EBUSY). Elsewhere only DuckDB sees the lock (see
 // `openError`).
-async function assertReadable(path: string): Promise<void> {
+export async function assertReadable(path: string, writer: string = LAKE_WRITER): Promise<void> {
   let folder: boolean;
   try {
     const handle = await open(path, 'r');
@@ -92,7 +108,7 @@ async function assertReadable(path: string): Promise<void> {
     }
   } catch (cause) {
     const code = isErrnoException(cause) ? cause.code : undefined;
-    throw code === 'EBUSY' ? lockedError(path, cause) : unreadableFile(path, code, cause);
+    throw code === 'EBUSY' ? lockedError(path, cause, writer) : unreadableFile(path, code, cause);
   }
   // Outside Windows a folder opens for reading too, and DuckDB would fail on it with a message of its own (#197).
   if (folder) {
@@ -100,17 +116,22 @@ async function assertReadable(path: string): Promise<void> {
   }
 }
 
-function lockedError(path: string, cause: unknown): AantjeError {
+/** Who holds a DuckLake catalog file open for writing, as the LOCKED message names it. */
+const LAKE_WRITER =
+  'for example a notebook or script that attached the DuckLake. Close it there (or detach the catalog)';
+
+function lockedError(path: string, cause: unknown, writer: string): AantjeError {
   return new AantjeError(
     'LOCKED',
-    `"${path}" is in use by another application that has it open for writing, for example a notebook or script that attached the DuckLake. Close it there (or detach the catalog), then connect again.`,
+    `"${path}" is in use by another application that has it open for writing, ${writer}, then connect again.`,
     { cause },
   );
 }
 
-function openError(path: string, cause: unknown): AantjeError {
+/** The error of a DuckDB file that the engine refused to open; `writer` names who may hold its lock. */
+export function openError(path: string, cause: unknown, writer: string = LAKE_WRITER): AantjeError {
   const message = messageOf(cause);
-  if (message.includes('Could not set lock on file')) return lockedError(path, cause);
+  if (message.includes('Could not set lock on file')) return lockedError(path, cause, writer);
   // A SQLite file makes DuckDB load its sqlite extension, which disabled external access forbids.
   const foreign =
     message.includes('not a valid DuckDB database file') ||

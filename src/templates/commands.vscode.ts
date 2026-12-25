@@ -41,6 +41,8 @@ interface TemplatesEnv {
   readonly service: { tokenize: Tokenize };
   readonly logger: Logger;
   readonly register: Register;
+  /** Whether a connection is a DuckDB database without DuckLake (#512), where a template of DuckLake cannot run. */
+  readonly isPlain?: (connectionId: string) => boolean;
 }
 
 /** What the actions share. */
@@ -54,6 +56,7 @@ interface Parts {
   readonly logger: Logger;
   /** The document of the text editor that had the focus last; the page takes the focus from it. */
   lastEditor(): string | undefined;
+  readonly isPlain: (connectionId: string) => boolean;
 }
 
 const encoder = new TextEncoder();
@@ -105,6 +108,12 @@ async function useTemplate(parts: Parts, template: Template): Promise<void> {
   const bound = last !== undefined && documentOfKey(last) ? editors.connectionOf(last) : undefined;
   const connectionId = bound ?? (await editors.pickConnection());
   if (connectionId === undefined) return;
+  if (template.ducklake && parts.isPlain(connectionId)) {
+    void vscode.window.showInformationMessage(
+      `The template "${template.name}" needs a DuckLake; the connection is a DuckDB database without DuckLake.`,
+    );
+    return;
+  }
   const tokens = await tokenize(template.text);
   const parameters = useParameters(template.text, tokens);
   const answers = await askParameterValues(
@@ -329,6 +338,7 @@ export function registerTemplates(env: TemplatesEnv): vscode.Disposable[] {
     tokenize,
     logger,
     lastEditor: () => lastEditor,
+    isPlain: env.isPlain ?? (() => false),
   };
 
   async function templateOf(id: string, source: TemplateSource): Promise<Template | undefined> {

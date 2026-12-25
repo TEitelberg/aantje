@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import type { ActiveConnection } from './active-connection.vscode';
 import { catalogAt } from './actions';
 import type { Register } from './command.vscode';
+import { notALake } from './plain/reader';
 import { connectedTarget } from './commands.vscode';
 import { compareSchema, snapshotsReport } from './compare';
 import type { SchemaDocuments } from './compare.vscode';
@@ -43,6 +44,9 @@ export function registerTimeTravelCommands(env: TimeTravelCommandEnv): vscode.Di
       const target = connected(node, 'choose a snapshot');
       if (target?.state.latestSnapshot === undefined) {
         return;
+      }
+      if (target.state.plain) {
+        throw notALake('Choosing a snapshot');
       }
       const items = snapshotPickItems(await target.reader.snapshots(), {
         selected: target.state.snapshot,

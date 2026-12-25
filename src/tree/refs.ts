@@ -1,11 +1,15 @@
 import type {
+  AttachedDatabase,
   ColumnInfo,
   MacroInfo,
   PartitioningInfo,
+  PlainCatalogFacts,
   SchemaInfo,
   SnapshotId,
   SnapshotInfo,
   SortOrderInfo,
+  TableConstraint,
+  TableIndex,
   TableInfo,
   TagsInfo,
   ViewInfo,
@@ -60,7 +64,13 @@ export type NodeRef =
     }
   | { readonly kind: 'snapshot'; readonly connectionId: string; readonly snapshot: SnapshotInfo }
   /** A leaf that shows a fact; only a table change (`change`) has a command. */
-  | { readonly kind: 'detail'; readonly connectionId: string; readonly change?: ChangedTable }
+  | {
+      readonly kind: 'detail';
+      readonly connectionId: string;
+      readonly change?: ChangedTable;
+      /** An index of a table of a DuckDB database without DuckLake, which has scripts (#553). */
+      readonly index?: IndexRef;
+    }
   /**
    * A statement of the Query History; a favourite has `favorite`, which is also its `entry`. A tool call of the MCP Query
    * History with a statement is one too, so that it has the commands of a statement.
@@ -81,6 +91,18 @@ export type NodeRef =
       readonly entry: FileEntry;
     }
   | { readonly kind: 'message'; readonly connectionId: string; readonly text: string }
+  /**
+   * A database attached to the shared DuckDB of a DuckDB database without DuckLake, or a schema, table, view or column of
+   * it (#552): each level names its catalog, since its names do not belong to the connection's database.
+   */
+  | {
+      readonly kind: 'attached';
+      readonly connectionId: string;
+      readonly database: AttachedDatabase;
+      readonly schemaName?: string;
+      readonly relation?: { readonly kind: 'table' | 'view'; readonly name: string };
+      readonly column?: string;
+    }
   /** A node of an optional module (#173): `data` is the module's own and read only by it. */
   | {
       readonly kind: 'module';
@@ -97,6 +119,13 @@ export interface FilePlace {
   readonly context: FilesContext;
   /** Why the root is not listed with this connection; roots only. */
   readonly problem?: string;
+}
+
+/** An index with the table it belongs to. */
+export interface IndexRef {
+  readonly schema: SchemaInfo;
+  readonly table: TableInfo;
+  readonly index: TableIndex;
 }
 
 /** A table a snapshot changed, as it is at that snapshot. */
@@ -133,6 +162,20 @@ export type FolderRef =
       readonly table: TableInfo;
       readonly sortOrder: SortOrderInfo;
     }
+  /** The keys and checks of a table of a DuckDB database without DuckLake (#553). */
+  | {
+      readonly folder: 'constraints';
+      readonly schema: SchemaInfo;
+      readonly table: TableInfo;
+      readonly constraints: readonly TableConstraint[];
+    }
+  /** The indexes of a table of a DuckDB database without DuckLake (#553). */
+  | {
+      readonly folder: 'indexes';
+      readonly schema: SchemaInfo;
+      readonly table: TableInfo;
+      readonly indexes: readonly TableIndex[];
+    }
   | { readonly folder: 'statistics'; readonly schema: SchemaInfo; readonly table: TableInfo }
   | { readonly folder: 'history'; readonly schema: SchemaInfo; readonly table: TableInfo }
   | {
@@ -154,7 +197,9 @@ export type FolderRef =
   | { readonly folder: 'mcpHistory' }
   /** A target that the lake was copied to: the row shows whether the copy has the state of the lake; a click opens its report. */
   | { readonly folder: 'iceberg'; readonly targetId: string }
-  | { readonly folder: 'files' };
+  | { readonly folder: 'files' }
+  /** The other databases attached to the shared DuckDB of a DuckDB database without DuckLake (#552). */
+  | { readonly folder: 'attached'; readonly databases: readonly AttachedDatabase[] };
 
 /** A node of the explorer; connection nodes update in place because VS Code matches change events by identity. */
 export interface TreeNode {
@@ -195,6 +240,8 @@ export interface ConnectionState {
   readonly snapshot: SnapshotId | 'latest';
   /** Set in the `error` status. */
   readonly error?: string;
+  /** Set while connected to a DuckDB database without DuckLake (#512), which has no snapshots. */
+  readonly plain?: PlainCatalogFacts;
 }
 
 /** Something the user must see on a connection in any status, such as a delete of its lake that did not finish. */

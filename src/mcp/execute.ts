@@ -3,11 +3,13 @@
 // editor; the last three only run a statement that reads. Free of the VS Code API.
 import * as z from 'zod';
 import { quoteLiteral } from '../catalog/ddl';
+import { isInMemory } from '../connections/profile';
 import { isAantjeError } from '../errors';
 import type { SqlTokenizer } from '../dependencies/parser';
 import type { RunAround } from '../sql/editor';
 import { catalogKeepsSnapshot, transactionSnapshot } from '../data/guard/queries';
-import { closureOf, maintenanceFunctions } from '../data/guard/view-closure';
+import { plainDefinitions } from '../data/guard/plain-definitions';
+import { closureOf, LAKE_DEFINITIONS, maintenanceFunctions } from '../data/guard/view-closure';
 import { analysis, profiler } from '../sql/profile';
 import type { RunOptions, SqlEvent, SqlSession } from '../sql/session';
 import type { ProfileReport } from '../tips/collect';
@@ -126,7 +128,12 @@ function quietRun(session: SqlSession, options?: RunOptions) {
  * fills) and the catalog. Every other kind is told by its name alone.
  */
 function readable(env: ExecuteEnv, message: string): string {
-  if (env.sampleRows() > 0) return message;
+  return readableError(env.sampleRows(), message);
+}
+
+/** `readable` for a value of `aantje.mcp.maxRows`: the error of a run in a SQL editor too (`editor_context`). */
+export function readableError(allowedRows: number, message: string): string {
+  if (allowedRows > 0) return message;
   const kind = /^(\w+(?: \w+)*) Error:/.exec(message)?.[1];
   if (kind === 'Parser' || kind === 'Binder' || kind === 'Catalog') return message;
   return `DuckDB raised an error${kind ? ` of the kind ${kind}` : ''}. Its text is not returned while aantje.mcp.maxRows is 0, because it can quote values of the data.`;
@@ -175,20 +182,30 @@ async function judge(
 ): Promise<boolean> {
   const read = quietRun(session, { signal, maxRows: Number.POSITIVE_INFINITY });
   const text = await runnableText(tokenizer, statement.sql);
+  // A DuckDB database without DuckLake has no snapshot: its views and macros are DuckDB's own, read under the name of the
+  // database (#512).
+  const plain = catalog.profile.kind === 'plain';
   // The snapshot of the transaction comes with the tree, as a number: the reads of the closure then compare with a constant.
   const [tree, newest] =
-    (await read(`SELECT json_serialize_sql(${quoteLiteral(text)}), ${transactionSnapshot()}`))[0] ?? [];
+    (
+      await read(
+        `SELECT json_serialize_sql(${quoteLiteral(text)}), ${plain ? 'current_database()' : transactionSnapshot()}`,
+      )
+    )[0] ?? [];
   let reads = 0;
   const rows = (sql: string) => (reads++, read(sql));
   const { bound, problem, files } = await closureOf(
     rows,
-    String(newest),
+    plain ? '' : String(newest),
     { statement: typeof tree === 'string' ? tree : null },
-    async () => {
-      const known = maintenanceOf.get(session) ?? (await maintenanceFunctions(rows));
-      maintenanceOf.set(session, known);
-      return known;
-    },
+    plain
+      ? () => Promise.resolve(new Set<string>())
+      : async () => {
+          const known = maintenanceOf.get(session) ?? (await maintenanceFunctions(rows));
+          maintenanceOf.set(session, known);
+          return known;
+        },
+    plain ? { ...plainDefinitions(String(newest)), statementStaysInside: true } : LAKE_DEFINITIONS,
   );
   if (problem) {
     const { definition, reason } = problem;
@@ -209,7 +226,7 @@ async function judge(
   // The last read of the check (`catalogKeepsSnapshot`): an expiry between the first read, where DuckLake loads the catalog
   // that the statement binds from, and the reads of the closure deletes rows that the statement still binds, and the check
   // then missed them.
-  if (reads > 0 && !(await catalogKeepsSnapshot(read, String(newest)))) {
+  if (!plain && reads > 0 && !(await catalogKeepsSnapshot(read, String(newest)))) {
     throw new ToolError('The catalog changed while the statement was checked; nothing was run. Try again.');
   }
   return bound;
@@ -229,7 +246,8 @@ async function guardViews(
   statement: CheckedStatement,
   signal: AbortSignal,
 ): Promise<{ readonly judge: Judge }> {
-  let allowed = env.trust.trusted(catalog.profile);
+  // A DuckDB database in memory holds only what the user made in this window: its views need no trust (#512).
+  let allowed = env.trust.trusted(catalog.profile) || isInMemory(catalog.profile);
   const untrusted = (): ToolError =>
     new ToolError(
       `The statement may bind a view of "${catalog.profile.name}", and the user did not trust the views of this connection in VS Code. Without that trust aantje binds no view.`,
@@ -382,6 +400,7 @@ const tipsIn = (events: readonly SqlEvent[]): Tip[] =>
 
 /** EXPLAIN of one statement that reads: the plan, or the error that shows it does not bind. Runs nothing. */
 export async function explain(env: ExecuteEnv, catalog: OpenCatalog, text: string, signal: AbortSignal) {
+  refusePlainWithoutRows(env, catalog);
   const statement = await oneStatement(env.tokenizer, text);
   const guard = await guardViews(env, catalog, statement, signal);
   const { events, elapsedMs } = await runIn(env, catalog, `EXPLAIN (FORMAT JSON) ${statement.sql}`, {
@@ -394,6 +413,20 @@ export async function explain(env: ExecuteEnv, catalog: OpenCatalog, text: strin
     elapsedMs,
     plan: documentOf(explainValue(events)),
   };
+}
+
+/**
+ * What a tool that runs a statement says on a DuckDB connection without DuckLake while `aantje.mcp.maxRows` is 0 (#512).
+ * On a lake the session of the tools then refuses every file and URL but the lake's (`restrictFiles`, #458); the database
+ * of such a connection is shared with the explorer and the editors, so that switch would hold for them as well.
+ */
+export function refusePlainWithoutRows(env: Pick<ExecuteEnv, 'sampleRows'>, catalog: SessionTarget): void {
+  if (catalog.profile.kind === 'plain' && env.sampleRows() <= 0) {
+    throw new ToolError(
+      `aantje does not run statements on "${catalog.profile.name}" while the setting aantje.mcp.maxRows is 0: it is a DuckDB database without DuckLake, whose database the explorer and the SQL editors share, so the tools cannot keep its statements from the files of this machine. list_objects and describe_object work; open_sql hands a statement to the user.`,
+      'refused',
+    );
+  }
 }
 
 /**
@@ -493,6 +526,7 @@ export async function readRows(
   maxRows: number,
   signal: AbortSignal,
 ) {
+  refusePlainWithoutRows(env, catalog);
   const statement = await oneStatement(env.tokenizer, text);
   // Only a lake has views whose trust is asked for; a statement of a module connection still runs in a transaction that ends
   // with a rollback, so that what the text of the client makes in the session (the tables of `store_rejects`) goes with it.

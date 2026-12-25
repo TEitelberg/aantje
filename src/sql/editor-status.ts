@@ -5,7 +5,7 @@ import { duckIcon } from '../status';
 import type { SessionMode, TransactionState } from './session';
 
 /** What a SQL document without a connection offers in the status bar and in its first CodeLens (#139). */
-export const CONNECT_TO_DUCKLAKE = 'Connect to DuckLake';
+export const CONNECT_TO_DUCKLAKE = 'Connect';
 
 /** The status bar text of a SQL editor without a connection: a click selects one. */
 export const connectStatusContent = (): { text: string; tooltip: string } => ({

@@ -3,9 +3,17 @@ import type { StorageConfig } from '../storage/config';
 import { LAKE } from './attach';
 import { foreignOrigins, listOrigins, storedDataPath } from './guard/file-origins';
 import { sameIdentifier } from '../catalog/ddl';
-import { catalogKeepsSnapshot, relationsQuery, tablesQuery, transactionSnapshot } from './guard/queries';
+import { plainDefinitions } from './guard/plain-definitions';
+import {
+  catalogKeepsSnapshot,
+  plainRelationsQuery,
+  relationsQuery,
+  tablesQuery,
+  transactionSnapshot,
+} from './guard/queries';
 import type { Rows } from './guard/queries';
 import { closureOf, maintenanceFunctions } from './guard/view-closure';
+import type { Definition } from './guard/view-closure';
 import type { TableRef } from './types';
 
 const viewRefused = (table: TableRef, text: string, cause: string): AantjeError =>
@@ -29,15 +37,7 @@ async function assertViewIsReadOnly(
   const { problem, relations } = await closureOf(rows, at, { schema: table.schema, name: table.table }, () =>
     maintenanceFunctions(rows),
   );
-  if (problem) {
-    const { definition, reason } = problem;
-    const which = definition.kind === 'view' ? 'view' : 'macro';
-    const through =
-      sameIdentifier(definition.name, table.table) && definition.kind === 'view'
-        ? ''
-        : ` (through the ${which} ${JSON.stringify(definition.name)})`;
-    throw viewRefused(table, `${reason}${through}`, `view refused: ${reason}`);
-  }
+  if (problem) throw closureRefusal(table, problem);
   if (relations.size === 0) {
     return;
   }
@@ -59,6 +59,19 @@ async function assertViewIsReadOnly(
       );
     }
   }
+}
+
+// The refusal of a view whose closure holds a definition that cannot be checked or calls a forbidden function.
+function closureRefusal(
+  table: TableRef,
+  { definition, reason }: { readonly definition: Definition; readonly reason: string },
+): AantjeError {
+  const which = definition.kind === 'view' ? 'view' : 'macro';
+  const through =
+    sameIdentifier(definition.name, table.table) && definition.kind === 'view'
+      ? ''
+      : ` (through the ${which} ${JSON.stringify(definition.name)})`;
+  return viewRefused(table, `${reason}${through}`, `view refused: ${reason}`);
 }
 
 // Refuses a table whose data or delete files lie on a server that is neither the catalog's data path nor the configured
@@ -140,6 +153,45 @@ export async function guardRelation(
       { table, cause: new Error('snapshots expired while the relation was checked') },
     );
   }
+}
+
+/**
+ * The check of a relation of a DuckDB database without DuckLake (#512) before the engine reads it, as `guardRelation`
+ * checks one of a lake: one relation of the name; a view only once the user trusted the connection's views (a database
+ * in memory holds what the user made, `trusted` then), and only when neither it nor the views and macros it reaches call
+ * a function that writes, changes a setting or runs SQL given as text, or reach another catalog. A table of such a
+ * database has no files elsewhere to check. Run it in the transaction that reads.
+ */
+export async function guardPlainRelation(
+  connection: { runAndReadAll(sql: string): Promise<{ getRowsJson(): unknown[][] }> },
+  table: TableRef,
+  { trusted, catalog }: { readonly trusted: boolean; readonly catalog: string },
+): Promise<void> {
+  const rows: Rows = async (sql) => (await connection.runAndReadAll(sql)).getRowsJson();
+  const found = (await rows(plainRelationsQuery(table, catalog))).map(([kind]) => String(kind));
+  if (found.length > 1) {
+    throw new AantjeError(
+      'QUERY_FAILED',
+      `"${table.schema}.${table.table}" is not read: the database has ${found.length} relations (${found.join(' and ')}) with the same name when upper and lower case are ignored, which DuckDB reads as one name and aantje cannot tell apart. Rename one of them.`,
+      { table, cause: new Error('names that differ only in case refused') },
+    );
+  }
+  if (found[0] !== 'view') return;
+  if (!trusted) {
+    throw new AantjeError(
+      'VIEW_UNTRUSTED',
+      `"${table.schema}.${table.table}" is a view, so aantje would run the SQL stored in the database with your rights on this machine (files and network). Trust this connection's views to resolve it.`,
+      { table, cause: new Error('view read before the connection is trusted') },
+    );
+  }
+  const { problem } = await closureOf(
+    rows,
+    '',
+    { schema: table.schema, name: table.table },
+    () => Promise.resolve(new Set<string>()),
+    plainDefinitions(catalog),
+  );
+  if (problem) throw closureRefusal(table, problem);
 }
 
 async function judgeRelation(

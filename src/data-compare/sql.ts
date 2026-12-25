@@ -8,14 +8,14 @@ import type { MatchedColumn } from './model';
 
 /** A table in the engine of the compare. */
 export interface TableAt {
-  /** The alias of its lake in the engine. */
+  /** The alias of its lake in the engine, or the name of a DuckDB database without DuckLake (#512). */
   readonly alias: string;
   readonly schema: string;
   readonly table: string;
 }
 
 export const tableName = (table: TableAt): string =>
-  `${table.alias}.${quoteIdentifier(table.schema)}.${quoteIdentifier(table.table)}`;
+  `${quoteIdentifier(table.alias)}.${quoteIdentifier(table.schema)}.${quoteIdentifier(table.table)}`;
 
 /**
  * For each column of the target whose type differs: how many of its values are not NULL but do not cast to the type of

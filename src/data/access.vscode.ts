@@ -1,8 +1,9 @@
 import * as vscode from 'vscode';
 import { signsInWithAwsIam, signsInWithEntra, signsInWithToken } from '../connections/profile';
-import type { ConnectionProfile, PostgresProfile } from '../connections/profile';
+import type { ConnectionProfile, PlainProfile, PostgresProfile } from '../connections/profile';
 import type { ConnectionStore } from '../connections/store';
 import type { Logger } from '../log';
+import type { PlainLease } from '../plain/registry';
 import type { StorageValues } from '../storage/config';
 import { resolveStorage } from '../storage/resolve';
 import type { StorageTokenSource } from '../storage/resolve';
@@ -27,7 +28,8 @@ export interface DataSignIn extends StorageTokenSource {
 
 /**
  * Assembles the `DataAccess` of a connection. A `silent` factory never shows a sign-in, for reads that the user did not
- * ask for, such as the view columns that completion reads while the user types.
+ * ask for, such as the view columns that completion reads while the user types. `plainDatabase` lends the shared
+ * database of a connection to a DuckDB database without DuckLake (#512), on which its reads run.
  */
 export function createDataAccessFactory(
   store: ConnectionStore,
@@ -36,7 +38,13 @@ export function createDataAccessFactory(
   timeoutMs: () => number,
   log: Logger,
   signIn: DataSignIn,
-  { silent = false }: { readonly silent?: boolean } = {},
+  {
+    silent = false,
+    plainDatabase,
+  }: {
+    readonly silent?: boolean;
+    readonly plainDatabase?: (profile: PlainProfile) => Promise<PlainLease>;
+  } = {},
 ): DataAccessFactory {
   return async (profile, snapshot) => {
     const { s3, extensionDirectory } = readDataSettings();
@@ -67,6 +75,7 @@ export function createDataAccessFactory(
       extensionDirectory,
       timeoutMs: timeoutMs(),
       log,
+      ...(profile.kind === 'plain' && plainDatabase ? { plainDatabase: () => plainDatabase(profile) } : {}),
     };
   };
 }

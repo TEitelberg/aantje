@@ -1,9 +1,9 @@
 import { columnDefinition, qualifiedName, quoteIdentifier } from '../catalog/ddl';
-import type { ColumnInfo, SnapshotId } from '../catalog/model';
+import type { CatalogReader, ColumnInfo, SnapshotId } from '../catalog/model';
 import { columnFragments, commented, fromCatalog, isStatement } from '../ddl-script/check';
 import { readCreatedTable } from '../ddl-script/read';
 import { commentStatement, dropStatement } from '../ddl-script/statements';
-import { tableDdl } from '../ddl-script/table-ddl';
+import { tableDdl, withKeptDdl } from '../ddl-script/table-ddl';
 import { alterOptionLines } from '../maintenance/options';
 import { newestComment, newestNote, pinnedOf, selectStatement } from '../script';
 import { addColumnBlock, columnBlocks } from './columns';
@@ -39,8 +39,9 @@ export async function createTable(tree: Tree, ref: Ref<'table'>): Promise<string
     { id: ref.table.id, schemaName, name: tableName, comment: ref.table.comment },
     reader.metadata(),
   );
-  const { notes, create, followUps } = tableDdl(schemaName, table, fromCatalog);
-  const restoring = followUps
+  const built = tableDdl(schemaName, table, fromCatalog);
+  const { notes, create } = await keptDdl(reader, schemaName, tableName, built);
+  const restoring = built.followUps
     .filter(({ note }) => note !== 'sort')
     .map(({ text }) => (isStatement(text) ? commented(text) : text));
   return withDrop(
@@ -49,10 +50,31 @@ export async function createTable(tree: Tree, ref: Ref<'table'>): Promise<string
     [
       create,
       ...(restoring.length > 0
-        ? ['-- The partitioning, the sort order and the comments of the table', ...restoring]
+        ? [
+            tree.state(ref.connectionId).plain
+              ? '-- The comments of the table'
+              : '-- The partitioning, the sort order and the comments of the table',
+            ...restoring,
+          ]
         : []),
     ].join('\n'),
   );
+}
+
+/**
+ * The DDL that a DuckDB database keeps of the table, with its constraints and indexes (#512), checked as catalog text:
+ * the engine writes it from what the file holds. Without it (a DuckLake) the DDL built from the columns.
+ */
+async function keptDdl(
+  reader: CatalogReader,
+  schemaName: string,
+  tableName: string,
+  built: { readonly notes: readonly string[]; readonly create: string },
+): Promise<{ readonly notes: readonly string[]; readonly create: string }> {
+  const kept = await reader.engineTableDdl?.(schemaName, tableName);
+  if (!kept) return built;
+  const { notes, create } = withKeptDdl({ ...built, live: true, followUps: [] }, kept, fromCatalog);
+  return { notes, create };
 }
 
 /**
@@ -111,33 +133,43 @@ export async function alterTable(tree: Tree, ref: Ref<'table'>): Promise<string>
     ref.table.name,
     await reader.columns(ref.table.id, snapshot),
     pinnedOf(tree, ref.connectionId),
+    tree.state(ref.connectionId).plain !== undefined,
   );
 }
 
-/** Template of **Script as ALTER**: every supported statement, commented out. Comment lines hold no catalog text. */
+/**
+ * Template of **Script as ALTER**: every supported statement, commented out. Comment lines hold no catalog text. A
+ * table of a DuckDB database without DuckLake (`plain`) has no partitioning, sort order or options of DuckLake.
+ */
 export function alterTableTemplate(
   schemaName: string,
   tableName: string,
   columns: readonly ColumnInfo[],
   pinned: SnapshotId | undefined,
+  plain = false,
 ): string {
   const table = qualifiedName(schemaName, tableName);
   const alter = (change: string): string => commented(`ALTER TABLE ${table} ${change};`);
-  return blocks([
-    [
-      ...COMMENTED_OUT,
-      '-- DuckLake can add, rename and drop columns and struct fields, change a column type (only widening, for example INTEGER to BIGINT), rename the table, and set the comment, the partitioning, the sort order and the options.',
-      ...newestComment(pinned, { several: true }),
-    ],
-    addColumnBlock(schemaName, tableName),
-    ['-- Rename the table', alter('RENAME TO <new_name>')],
-    ['-- Comment on the table', commented(commentStatement('TABLE', [schemaName, tableName], '<comment>'))],
+  const lakeBlocks = [
     ['-- Partitioning of new data', alter('SET PARTITIONED BY (<column>)'), alter('RESET PARTITIONED BY')],
     ['-- Sort order of new data', alter('SET SORTED BY (<column> ASC)'), alter('RESET SORTED BY')],
     [
       '-- Options of the table; RESET removes the override, so that the value of the schema, the lake or the default applies',
       ...alterOptionLines(table, columns),
     ],
+  ];
+  return blocks([
+    [
+      ...COMMENTED_OUT,
+      plain
+        ? '-- DuckDB can add, rename and drop columns and struct fields, change a column type to one that its values cast to, rename the table, and set the comment.'
+        : '-- DuckLake can add, rename and drop columns and struct fields, change a column type (only widening, for example INTEGER to BIGINT), rename the table, and set the comment, the partitioning, the sort order and the options.',
+      ...newestComment(pinned, { several: true }),
+    ],
+    addColumnBlock(schemaName, tableName),
+    ['-- Rename the table', alter('RENAME TO <new_name>')],
+    ['-- Comment on the table', commented(commentStatement('TABLE', [schemaName, tableName], '<comment>'))],
+    ...(plain ? [] : lakeBlocks),
     ...columnBlocks(schemaName, tableName, columns),
     ['-- Drop the table', commented(dropStatement('TABLE', schemaName, tableName))],
   ]);

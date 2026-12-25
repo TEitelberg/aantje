@@ -12,11 +12,14 @@ export const NOTES_URI = 'aantje://notes/duckdb-ducklake-sql';
  * Short, since they cost context in every session.
  */
 export const SERVER_INSTRUCTIONS = [
-  "aantje's tools read the DuckLake catalogs that the user has connected in aantje's explorer in VS Code, as they are now.",
+  "aantje's tools read the DuckLake catalogs and the DuckDB databases without DuckLake (kind plain) that the user has connected in aantje's explorer in VS Code, as they are now.",
   'For questions about these lakes (schemas, tables, views, macros, columns, dependencies, statistics, plans, speed, maintenance, syncs to Iceberg) use these tools rather than files of the workspace such as notebooks or scripts, which can be out of date.',
-  'Start with list_connections: a connection must be connected in the explorer; the tools never connect.',
-  `Read ${NOTES_URI} before you write SQL for a lake.`,
-  "None of aantje's tools changes data, objects or settings by itself: open SQL that changes something with open_sql, for the user to check and run; request_iceberg_sync asks the user in VS Code to confirm a sync to Iceberg.",
+  'Start with list_connections: a connection must be connected in the explorer; the tools never connect. When the user speaks of "this query", "the error" or "the result", call editor_context first.',
+  `Read ${NOTES_URI} before you write SQL for a lake, and function_help for a function whose signature is not certain.`,
+  'To answer a question about the data: find the objects with list_objects and describe_object, write one SELECT, check it with explain, then run it with run_in_editor so that the user sees the result, and answer only with numbers that a tool returned.',
+  'To load files into a table of a DuckDB database, look at them with sample_rows (sniff_csv, DESCRIBE, parquet_schema), then hand CREATE TABLE ... AS FROM read_csv to the user with run_in_editor.',
+  "None of aantje's tools changes data, objects or settings without the user: open SQL that changes something with open_sql, for the user to check and run; run_in_editor and request_iceberg_sync ask the user in VS Code first.",
+  'When the request of the user is open, or a choice is due (which connection, which question, whether to run a query), offer 2 to 4 concrete options with your tool for multiple-choice questions (AskUserQuestion in Claude Code, askQuestions in Copilot) instead of asking in prose.',
 ].join(' ');
 
 const connection = z.string().describe('The name of an aantje connection, as list_connections returns it.');
@@ -25,10 +28,86 @@ const user = (text: string) => ({
   messages: [{ role: 'user' as const, content: { type: 'text' as const, text } }],
 });
 
-const READ_FIRST = `Read ${NOTES_URI} before you write SQL. The tools of aantje only read: never ask them to change data or objects; open SQL that changes something with open_sql, so that the user checks and runs it.`;
+const READ_FIRST = `Read ${NOTES_URI} before you write SQL. The tools of aantje change no data or objects by themselves: open SQL that changes something with open_sql, so that the user checks and runs it.`;
 
-/** The prompts: why something is slow, how to make a query faster, how to extend a view. */
-export function registerPrompts(server: McpServer): void {
+/** The text of a skill without its frontmatter (`---` lines at the start). */
+export function skillBody(text: string): string {
+  return text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/, '').trim();
+}
+
+/** The guides of the prompts that hold the text of a skill of the extension; a prompt without its guide is not offered. */
+export interface PromptGuides {
+  /** `skills/ask-data/SKILL.md`, for the prompt ask_data. */
+  readonly askData?: () => string | undefined;
+  /** `skills/load-files/SKILL.md`, for the prompt load_files (#558). */
+  readonly loadFiles?: () => string | undefined;
+}
+
+/** The text of a prompt: the request, then the guide of its skill, or the notes when the skill cannot be read. */
+function guided(request: readonly string[], guide: string | undefined) {
+  return user([...request, '', ...(guide === undefined ? [READ_FIRST] : [skillBody(guide)])].join('\n'));
+}
+
+/**
+ * The prompts: why something is slow, how to make a query faster, how to extend a view, and, with the guides of the skills
+ * `ask-data` and `load-files`, how to answer a question about the data and how to load files into a table (the same texts
+ * that Copilot reads as skills).
+ */
+export function registerPrompts(server: McpServer, { askData, loadFiles }: PromptGuides = {}): void {
+  if (askData) {
+    server.registerPrompt(
+      'ask_data',
+      {
+        title: 'Ask the data',
+        description:
+          'Answers a question about the data of a connection: finds the tables, writes and checks one SELECT, runs it where the user sees the result, and answers with the numbers it returned.',
+        argsSchema: {
+          question: z.string().describe('The question about the data.'),
+          connection: connection.optional(),
+        },
+      },
+      ({ question, connection: name }) =>
+        guided(
+          [
+            name === undefined
+              ? 'Answer this question about the data of an aantje connection:'
+              : `Answer this question about the data of the aantje connection "${name}":`,
+            '',
+            question,
+          ],
+          askData(),
+        ),
+    );
+  }
+
+  if (loadFiles) {
+    server.registerPrompt(
+      'load_files',
+      {
+        title: 'Load files into a table',
+        description:
+          'Loads CSV, Parquet or JSON files into a table of a DuckDB database: looks at the files, proposes the table, and hands CREATE TABLE ... AS FROM read_csv (or read_parquet, read_json) to the user to run.',
+        argsSchema: {
+          files: z.string().describe('The files: absolute paths, a glob, a folder or URLs.'),
+          connection: connection.optional(),
+          table: z.string().optional().describe('The table to load into, as schema.name.'),
+        },
+      },
+      ({ files, connection: name, table }) =>
+        guided(
+          [
+            name === undefined
+              ? 'Load these files into a table of an aantje connection:'
+              : `Load these files into a table of the aantje connection "${name}":`,
+            '',
+            files,
+            ...(table === undefined ? [] : ['', `The table: ${table}`]),
+          ],
+          loadFiles(),
+        ),
+    );
+  }
+
   server.registerPrompt(
     'why_is_this_slow',
     {
@@ -118,6 +197,7 @@ export function notesText(): string {
     '',
     '- The lake is attached as the catalog `lake`; a schema and a table are named `schema.table` (or `lake.schema.table`). The default schema is `main` where the lake has one.',
     '- Identifiers ignore the case of A to Z; quote them with double quotes ("Order Date"), strings with single quotes.',
+    "- A connection of the kind `plain` is a DuckDB database without DuckLake: its catalog is the name of its file (`oog-shop` for `oog-shop.duckdb`) or `memory`, it has no snapshots and no `ducklake_*` functions, and a query reads files in place by their absolute path: `FROM read_parquet('/data/files/orders/*/*.parquet', hive_partitioning = true)`. To keep a file as a table, hand `CREATE TABLE t AS FROM read_csv('...')` to the user with open_sql or run_in_editor.",
     '',
     '## Queries',
     '',

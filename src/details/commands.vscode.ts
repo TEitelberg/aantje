@@ -122,6 +122,7 @@ export function registerDetailsCommand(env: DetailsEnv): vscode.Disposable[] {
                   snapshot,
                   scope,
                   latest: state.snapshot === 'latest',
+                  ...(state.plain ? { plain: true } : {}),
                   now: new Date(),
                   graph: (outer) => readGraph(reader, parser, snapshot, outer),
                 },

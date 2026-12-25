@@ -54,6 +54,8 @@ export interface Template extends TemplateFields {
   readonly text: string;
   /** The file of a template of a folder (`aantje.templates.folders`). */
   readonly file?: string;
+  /** A built-in template that needs a DuckLake: its SQL calls functions or uses clauses that a DuckDB database lacks. */
+  readonly ducklake?: true;
   /**
    * When the template was created, in milliseconds since 1970. An own or imported one: when it was kept first. A
    * built-in or folder one: the start of the day of its field `created` in UTC, undefined without the field.

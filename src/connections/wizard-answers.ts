@@ -5,7 +5,13 @@ import type { StoredValueName } from '../storage/config';
 import { environmentAnswers, environmentOf } from './environment';
 import { fileRootsAnswer, fileRootsOf } from './file-roots';
 import { folderEntry } from './folder';
-import type { ConnectionKind, ConnectionProfile, PostgresProfile } from './profile';
+import type {
+  ConnectionKind,
+  ConnectionProfile,
+  PlainProfile,
+  PostgresProfile,
+  QuackProfile,
+} from './profile';
 import { DEFAULT_PORT, DEFAULT_QUACK_PORT, effectiveStorage, expandHome } from './profile';
 import { blankStorageAnswers, sameStorage, storageAnswersOf, storageOf } from './storage-steps';
 import type { StorageField } from './storage-steps';
@@ -98,7 +104,8 @@ export function initialAnswers(kind: ConnectionKind, existing: ConnectionProfile
       return {
         ...blank,
         name: existing.name,
-        path: existing.path,
+        // A database in memory has no path: the empty answer.
+        path: existing.path ?? '',
         readOnly: existing.readOnly ? 'yes' : 'no',
         ...storageAnswersOf(effectiveStorage(existing)),
       };
@@ -116,25 +123,15 @@ export function toProfile(
   existing: ConnectionProfile | undefined,
 ): ConnectionProfile {
   if (kind === 'quack') {
-    const ssl = answers.ssl === 'yes';
-    const fingerprint =
-      ssl && answers.fingerprint !== SYSTEM_TRUST ? { fingerprint: answers.fingerprint } : {};
-    return {
-      id,
-      name: answers.name,
-      kind,
-      host: answers.host,
-      port: Number(answers.port),
-      ssl,
-      ...fingerprint,
-      ...folderEntry(existing?.folder),
-      ...environmentOf(answers),
-    };
+    return quackProfileOf(id, answers, existing);
   }
   const readOnly = answers.readOnly === 'yes' ? { readOnly: true } : {};
   const asked = storageOf(answers);
   const storage = asked === undefined ? {} : { storage: asked };
   const fileRoots = fileRootsOf(existing, answers.fileRoots);
+  if (kind === 'plain') {
+    return plainProfileOf(id, answers, existing, { ...storage, ...fileRoots });
+  }
   if (kind !== 'postgres') {
     return {
       id,
@@ -172,6 +169,40 @@ export function toProfile(
     ...(legacy.azureAccount === undefined ? storage : legacy),
     ...fileRoots,
     ...signInOf(answers, legacy.azureAccount !== undefined),
+    ...folderEntry(existing?.folder),
+    ...environmentOf(answers),
+  };
+}
+
+function quackProfileOf(id: string, answers: Answers, existing: ConnectionProfile | undefined): QuackProfile {
+  const ssl = answers.ssl === 'yes';
+  return {
+    id,
+    name: answers.name,
+    kind: 'quack',
+    host: answers.host,
+    port: Number(answers.port),
+    ssl,
+    ...(ssl && answers.fingerprint !== SYSTEM_TRUST ? { fingerprint: answers.fingerprint } : {}),
+    ...folderEntry(existing?.folder),
+    ...environmentOf(answers),
+  };
+}
+
+/** A DuckDB database without DuckLake (#512): without a path it is in memory, and read-only would leave it empty. */
+function plainProfileOf(
+  id: string,
+  answers: Answers,
+  existing: ConnectionProfile | undefined,
+  folders: Pick<PlainProfile, 'storage' | 'fileRoots'>,
+): PlainProfile {
+  const path = answers.path.trim() === '' ? undefined : expandHome(answers.path, homedir());
+  return {
+    id,
+    name: answers.name,
+    kind: 'plain',
+    ...(path === undefined ? {} : { path, ...(answers.readOnly === 'yes' ? { readOnly: true } : {}) }),
+    ...folders,
     ...folderEntry(existing?.folder),
     ...environmentOf(answers),
   };

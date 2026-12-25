@@ -1,7 +1,9 @@
-// The reports that look into the lake beyond its catalog tables: the Catalog Dashboard, the Parquet inspector, Suggest
-// Partitioning, Inactive Tables and Search Data. One registration, so that the composition root names them once.
+// The reports that look into the lake beyond its catalog tables: the Catalog Dashboard, the Database Dashboard of a DuckDB
+// database without DuckLake, the Parquet inspector, Suggest Partitioning, Inactive Tables and Search Data. One
+// registration, so that the composition root names them once.
 import type * as vscode from 'vscode';
 import { registerCatalogDashboard } from './catalog-dashboard/commands.vscode';
+import { registerDatabaseDashboard } from './database-dashboard/commands.vscode';
 import type { DataAccessFactory } from './data/resolve';
 import type { SqlParser } from './dependencies/parser';
 import { registerInactiveTables } from './inactive-tables/commands.vscode';
@@ -27,6 +29,7 @@ export interface InsightEnv extends ReportCommandEnv, TableActionEnv {
 export function registerInsights(env: InsightEnv): vscode.Disposable[] {
   return [
     ...registerCatalogDashboard(env),
+    ...registerDatabaseDashboard(env),
     ...registerParquetInspector(env),
     ...registerPartitioning(env),
     ...registerInactiveTables(env),

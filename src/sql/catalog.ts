@@ -34,8 +34,13 @@ export interface ForeignCatalog {
 
 /** What the language service knows about the lake at one snapshot; `catalogOfReader` builds one from an explorer reader. */
 export interface SqlCatalog {
-  /** The attached name of the lake, as in `lake.sales.orders`. */
+  /** The attached name of the lake, as in `lake.sales.orders`; that of the database without DuckLake (#512). */
   readonly lake: string;
+  /**
+   * A DuckDB database without DuckLake (#512): it has no snapshots, file layout or DuckLake calls, which completion then
+   * leaves out, and DuckDB stores the columns of its views.
+   */
+  readonly plain?: boolean;
   schemas(): Promise<readonly SchemaInfo[]>;
   entries(): Promise<readonly SqlEntry[]>;
   /**
@@ -96,10 +101,11 @@ export function catalogOfReader(
   snapshot: SnapshotId,
   lake = 'lake',
   views: ViewColumnSource = UNTRUSTED_VIEWS,
+  plain = false,
 ): SqlCatalog {
   const others = new Map<SnapshotId, SqlCatalog>();
   const at = (wanted: SnapshotId): SqlCatalog => {
-    if (wanted === snapshot) return own;
+    if (wanted === snapshot || plain) return own;
     let found = others.get(wanted);
     if (!found) {
       found = snapshotCatalog(reader, wanted, { lake, views, at });
@@ -109,7 +115,7 @@ export function catalogOfReader(
     }
     return found;
   };
-  const own = snapshotCatalog(reader, snapshot, { lake, views, at });
+  const own = snapshotCatalog(reader, snapshot, { lake, views, at, plain });
   return own;
 }
 
@@ -164,7 +170,8 @@ function snapshotCatalog(
     lake,
     views: viewSource,
     at,
-  }: { lake: string; views: ViewColumnSource; at: (snapshot: SnapshotId) => SqlCatalog },
+    plain = false,
+  }: { lake: string; views: ViewColumnSource; at: (snapshot: SnapshotId) => SqlCatalog; plain?: boolean },
 ): SqlCatalog {
   const cache = new Map<string, Promise<unknown>>();
   const once = <T>(key: string, read: () => Promise<T>): Promise<T> => {
@@ -203,28 +210,30 @@ function snapshotCatalog(
   const viewColumns = viewColumnsAt(viewSource, snapshot);
   const columns = async (schema: string, table: string): Promise<readonly ColumnInfo[]> => {
     const entry = await entryNamed(schema, table);
-    if (entry?.kind === 'view') return viewColumns.columns(entry.schema, entry.view);
+    // DuckDB stores the columns of the views of a database without DuckLake: they are read like those of a table.
+    if (entry?.kind === 'view' && !plain) return viewColumns.columns(entry.schema, entry.view);
     return once(`columns:${nameKey(schema, table)}`, async () =>
-      entry ? reader.columns(entry.table.id, snapshot) : [],
+      entry ? reader.columns(entry.kind === 'table' ? entry.table.id : entry.view.id, snapshot) : [],
     );
   };
   return {
     lake,
+    ...(plain ? { plain } : {}),
     schemas,
     entries,
     columns,
-    columnsPending: (schema, table) => viewColumns.pending(schema, table),
-    viewsTrusted: () => viewSource.trusted(),
+    columnsPending: (schema, table) => (plain ? undefined : viewColumns.pending(schema, table)),
+    viewsTrusted: () => plain || viewSource.trusted(),
     macros: (schema) =>
       once(`macros:${schema}`, async () => {
         const found = (await schemas()).find((s) => sameIdentifier(s.name, schema));
         return found ? reader.macros(found.id, snapshot) : [];
       }),
-    snapshots: () => once('snapshots', () => reader.snapshots()),
+    snapshots: () => (plain ? Promise.resolve([]) : once('snapshots', () => reader.snapshots())),
     layout: (schema, table) =>
       once(`layout:${nameKey(schema, table)}`, async (): Promise<TableLayout> => {
         const found = await tableNamed(schema, table);
-        if (!found) return NO_LAYOUT;
+        if (!found || plain) return NO_LAYOUT;
         const [partitioning, sortOrder] = await Promise.all([
           reader.partitioning(found.id, snapshot, await columns(schema, table)),
           reader.sortOrder(found.id, snapshot),

@@ -114,7 +114,7 @@ export function forbiddenBecause(
   return undefined;
 }
 
-interface Definition {
+export interface Definition {
   /** `statement` is the statement of a tool, the root of its closure: a view without a name. */
   readonly kind: 'view' | 'macro' | 'statement';
   readonly schema: string;
@@ -139,7 +139,7 @@ interface Uses {
   readonly foreign: Set<string>;
 }
 
-function usesOf(ast: string | null): Uses | undefined {
+function usesOf(ast: string | null, own: string): Uses | undefined {
   let parsed: unknown;
   try {
     parsed = ast === null ? undefined : JSON.parse(ast);
@@ -165,6 +165,7 @@ function usesOf(ast: string | null): Uses | undefined {
     const foreign = foreignCatalog(
       typeof catalog === 'string' ? catalog : '',
       typeof schema === 'string' ? schema : '',
+      own,
     );
     if (foreign !== undefined) {
       uses.foreign.add(foreign);
@@ -217,23 +218,28 @@ const LOCAL_CATALOGS: ReadonlySet<string> = new Set(['memory', 'temp', foldIdent
  * database part of a three-part name (`db.schema.rel`); for a two-part name (`x.rel`) the engine may resolve `x` to a
  * database, so a `schema` that names another catalog is foreign too. Case-insensitive, as DuckDB folds ASCII.
  */
-function foreignCatalog(catalog: string, schema: string): string | undefined {
+function foreignCatalog(catalog: string, schema: string, own: string): string | undefined {
   const folded = foldIdentifier(catalog);
   if (folded !== '') {
-    return folded === LAKE || SYSTEM_CATALOGS.has(folded) ? undefined : catalog;
+    return folded === own || SYSTEM_CATALOGS.has(folded) ? undefined : catalog;
   }
-  return LOCAL_CATALOGS.has(foldIdentifier(schema)) ? schema : undefined;
+  const first = foldIdentifier(schema);
+  return LOCAL_CATALOGS.has(first) && first !== own ? schema : undefined;
 }
 
 // The reason a qualified call is refused; undefined when it is a read-only function, a function of a system catalog or
 // a macro of the lake (`macros` holds the folded names of the lake macros that exist). A maintenance function never
 // gets here: its bare name is refused first, whether or not a macro carries the same name.
-function qualifiedProblem(path: readonly string[], macros: ReadonlySet<string>): string | undefined {
+function qualifiedProblem(
+  path: readonly string[],
+  macros: ReadonlySet<string>,
+  called: string,
+): string | undefined {
   const name = path.at(-1) ?? '';
   if (READ_ONLY_QUALIFIED.has(name) || SYSTEM_CATALOGS.has(path[0] ?? '') || macros.has(name)) {
     return undefined;
   }
-  return 'which is reached through a catalog or schema name and may maintain the lake';
+  return `which is reached through a catalog or schema name and may maintain ${called}`;
 }
 
 // The table functions of the modules that read a dataset by its path, by the start of their name. The files that DuckDB
@@ -254,6 +260,33 @@ interface Closure {
   readonly relations: ReadonlySet<string>;
   /** The table functions of the modules that read a dataset by its path, which the statement, its views and its macros call. */
   readonly files: ReadonlySet<string>;
+}
+
+/**
+ * Where the closure reads the views and macros that it follows: the catalog of the lake (`LAKE_DEFINITIONS`), or DuckDB's
+ * own catalog of a database without DuckLake (#512, `plain-definitions.ts`).
+ */
+export interface DefinitionSource {
+  /** The folded name of the catalog that the definitions belong to: what reaches another catalog is refused. */
+  readonly own: string;
+  /** How a refusal names the catalog: "the lake". */
+  readonly called: string;
+  /**
+   * A statement may reach no other catalog either: the MCP tools on a DuckDB database without DuckLake, whose shared
+   * database holds what any of its editors attached (#512). By default only the views and macros may not.
+   */
+  readonly statementStaysInside?: true;
+  /**
+   * The definitions of the kinds at the snapshot `at` with one of the folded `names`, and every version of the views
+   * named in `every`; none when nothing is asked for.
+   */
+  definitions(
+    rows: Rows,
+    at: string,
+    kinds: readonly ('view' | 'macro')[],
+    names: ReadonlySet<string>,
+    every?: ReadonlySet<string>,
+  ): Promise<Definition[]>;
 }
 
 // The definitions of the kinds at the snapshot `at` with one of the folded `names`, and every version of the views named
@@ -291,19 +324,22 @@ async function definitions(
   }));
 }
 
+/** The views and macros of the lake, read from its catalog tables at a snapshot. */
+export const LAKE_DEFINITIONS: DefinitionSource = { own: LAKE, called: 'the lake', definitions };
+
 // Where a closure starts: the one view that the preview reads, or a statement of the MCP tools, given as the result of
 // `json_serialize_sql` for it.
 type Start = { readonly schema: string; readonly name: string } | { readonly statement: string | null };
 
 // The first level of the closure. A view of the preview is found in its schema; the views of the same name in other
 // schemas are spare, followed only once a definition names them, as any other view.
-async function startOf(rows: Rows, at: string, start: Start) {
+async function startOf(rows: Rows, at: string, start: Start, source: DefinitionSource) {
   if ('statement' in start) {
     const root: Definition = { kind: 'statement', schema: '', name: '', ast: start.statement };
     return { view: undefined, level: [root], spare: [] as Definition[] };
   }
   const view = foldIdentifier(start.name);
-  const named = await definitions(rows, at, ['view'], new Set([view]));
+  const named = await source.definitions(rows, at, ['view'], new Set([view]));
   const here = (definition: Definition): boolean => sameIdentifier(definition.schema, start.schema);
   return { view, level: named.filter(here), spare: named.filter((definition) => !here(definition)) };
 }
@@ -344,17 +380,21 @@ function refusedBecause(
   definition: Definition,
   uses: Uses | undefined,
   maintained: ReadonlySet<string> | undefined,
+  { called, statementStaysInside }: Pick<DefinitionSource, 'called' | 'statementStaysInside'>,
 ): string | undefined {
   const root = definition.kind === 'statement';
   if (!uses) {
     return root ? serializerError(definition.ast) : 'its SQL cannot be parsed into a single SELECT statement';
   }
   if (uses.relations.has(EVERY_RELATION)) {
-    return `${root ? 'it' : 'its SQL'} lists the columns of every table and view (SHOW, SHOW ALL, SHOW ALL TABLES, DESCRIBE without a name), which binds every view of the lake without naming one; SELECT * FROM (SHOW TABLES) lists the names, and SELECT * FROM (DESCRIBE <relation>) the columns of one relation`;
+    return `${root ? 'it' : 'its SQL'} lists the columns of every table and view (SHOW, SHOW ALL, SHOW ALL TABLES, DESCRIBE without a name), which binds every view of ${called} without naming one; SELECT * FROM (SHOW TABLES) lists the names, and SELECT * FROM (DESCRIBE <relation>) the columns of one relation`;
   }
   const [foreign] = uses.foreign;
+  if (foreign !== undefined && root && statementStaysInside) {
+    return `it reaches the catalog ${JSON.stringify(foreign.slice(0, 80))}, which is not ${called}: the tools read only ${called} of the connection, and what else is attached to it is not inspected`;
+  }
   if (foreign !== undefined && !root) {
-    return `its SQL reaches the catalog ${JSON.stringify(foreign.slice(0, 80))}, which is not the lake (a relation or function of another catalog is not inspected and may change the lake or read a server)`;
+    return `its SQL reaches the catalog ${JSON.stringify(foreign.slice(0, 80))}, which is not ${called} (a relation or function of another catalog is not inspected and may change ${called} or read a server)`;
   }
   for (const call of uses.calls) {
     const because = forbiddenBecause(
@@ -394,11 +434,12 @@ function want(uses: Uses, wanted: Wanted, everyVersion = false): void {
 function qualifiedRefusal(
   parsed: readonly { definition: Definition; uses: Uses }[],
   macros: ReadonlySet<string>,
+  called: string,
 ): Problem | undefined {
   for (const { definition, uses } of parsed) {
     if (definition.kind === 'statement') continue;
     for (const path of uses.qualified) {
-      const because = qualifiedProblem(path, macros);
+      const because = qualifiedProblem(path, macros, called);
       if (because) {
         return {
           definition,
@@ -420,10 +461,11 @@ export async function closureOf(
   at: string,
   start: Start,
   maintenance: () => Promise<ReadonlySet<string>>,
+  source: DefinitionSource = LAKE_DEFINITIONS,
 ): Promise<Closure> {
   const relations = new Set<string>();
   const files = new Set<string>();
-  const { view: viewName, level: first, spare } = await startOf(rows, at, start);
+  const { view: viewName, level: first, spare } = await startOf(rows, at, start, source);
   let level = first;
   const wanted: Wanted = {
     requested: new Set(viewName === undefined ? [] : [viewName]),
@@ -442,8 +484,8 @@ export async function closureOf(
     wanted.names.clear();
     wanted.every.clear();
     for (const definition of level) {
-      const uses = usesOf(definition.ast);
-      const reason = refusedBecause(definition, uses, maintained);
+      const uses = usesOf(definition.ast, source.own);
+      const reason = refusedBecause(definition, uses, maintained, source);
       if (reason || !uses) return { problem: { definition, reason: reason ?? '' }, bound, relations, files };
       uses.relations.forEach((relation) => relations.add(relation));
       uses.calls.forEach((call) => readsFile(call) && files.add(call));
@@ -451,10 +493,10 @@ export async function closureOf(
       if (viewName !== undefined && uses.relations.has(viewName)) next.push(...spare.splice(0));
       parsed.push({ definition, uses });
     }
-    const found = await definitions(rows, at, ['view', 'macro'], wanted.names, wanted.every);
+    const found = await source.definitions(rows, at, ['view', 'macro'], wanted.names, wanted.every);
     for (const { kind, name } of found) if (kind === 'macro') macros.add(foldIdentifier(name));
     next.push(...found);
-    const problem = qualifiedRefusal(parsed, macros);
+    const problem = qualifiedRefusal(parsed, macros, source.called);
     if (problem) return { problem, bound, relations, files };
     level = next;
   }

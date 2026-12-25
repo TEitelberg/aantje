@@ -3,9 +3,9 @@ import * as vscode from 'vscode';
 import { registerGuarded } from '../command.vscode';
 import type { Register } from '../command.vscode';
 import type { ConnectionEnvironment } from '../connections/environment';
-import type { ConnectionProfile } from '../connections/profile';
+import type { ConnectionProfile, PlainProfile } from '../connections/profile';
 import type { ConnectionStore } from '../connections/store';
-import { userMessageOf } from '../errors';
+import { AantjeError, userMessageOf } from '../errors';
 import { isShape, isString } from '../guards';
 import type { Logger } from '../log';
 import { withCancel } from '../progress.vscode';
@@ -30,6 +30,10 @@ import { registerResultTable } from './result-table.vscode';
 import type { ReadingStatement } from './result-table.vscode';
 import { scriptToRun } from './script';
 import { openEditorSession } from './editor-session';
+import { openPlainSession } from './plain-session';
+import { databaseAttachment, lakeAttachment, plainSourceProblem } from '../plain/attach';
+import type { PlainAttachment } from '../plain/attach';
+import type { PlainDatabases } from '../plain/registry';
 import type { SessionAddOn } from './editor-session';
 import type { SessionMode, SqlSession } from './session';
 import { optionalConnections } from '../optional/connections';
@@ -144,7 +148,7 @@ type QueryState = NonNullable<ReturnType<QueryEditors['state']>> & {
 
 /**
  * The status bar item of the active editor: the session of a SQL editor with a connection (a click opens its menu),
- * Connect to DuckLake in a SQL editor without one (a click selects one, #139), nothing in any other editor.
+ * Connect in a SQL editor without one (a click selects one, #139), nothing in any other editor.
  */
 function showStatus(
   item: vscode.StatusBarItem,
@@ -382,11 +386,13 @@ export function createQueryEditors(
     dataAccess,
     history,
     optional,
+    plainDatabases,
   }: {
     readonly store: Pick<ConnectionStore, 'list' | 'get'>;
     readonly dataAccess: Parameters<typeof openEditorSession>[0];
     readonly history: QueryHistory;
     readonly optional?: Pick<OptionalService, 'addOns'>;
+    readonly plainDatabases?: Pick<PlainDatabases, 'acquire' | 'close' | 'peek'>;
   },
   results: { current: ResultsView },
   service: Pick<LanguageService, 'tokenize'>,
@@ -403,12 +409,55 @@ export function createQueryEditors(
     { readonly profile: ConnectionProfile; readonly signature: string }
   >();
   let changes = 0;
+  // A DuckDB database without DuckLake is shared with the explorer (#512). One that DuckDB invalidated closes: the explorer
+  // opens it again, and so does the next run.
+  const reopen = async (id: string): Promise<void> => {
+    if (explorer.status(id) !== 'connected') return plainDatabases?.close(id);
+    await explorer.disconnect(id);
+    explorer.connect(id);
+  };
+  // The other side of Copy to Connection or of Data Compare in the shared database (#512): a lake, or the file of another
+  // DuckDB connection, read-only, or the lake that the document writes to.
+  const attachmentOf = async (
+    attach: SessionAttachment & { readonly profile: ConnectionProfile },
+  ): Promise<PlainAttachment> => {
+    const { profile } = attach;
+    if (profile.kind !== 'plain') {
+      const lake = {
+        access: await dataAccess(profile, undefined),
+        alias: attach.alias,
+        scope: attach.dataPath,
+      };
+      return lakeAttachment({ ...lake, atSnapshot: false }, profile.name, attach.writable === true);
+    }
+    const { path } = profile;
+    const problem = plainSourceProblem(profile.name, {
+      inMemory: path === undefined,
+      heldWritable: plainDatabases?.peek(profile.id)?.readOnly === false,
+    });
+    if (problem !== undefined || path === undefined) throw new AantjeError('QUERY_FAILED', problem ?? '');
+    return databaseAttachment(path, attach.alias, profile.name);
+  };
+  const openPlain = async (
+    profile: PlainProfile,
+    attach: (SessionAttachment & { readonly profile: ConnectionProfile }) | undefined,
+  ): Promise<SqlSession> => {
+    if (!plainDatabases) throw new Error('The DuckDB databases are not there yet.');
+    const attachments = attach ? [await attachmentOf(attach)] : [];
+    const database = await plainDatabases.acquire(profile);
+    return openPlainSession({
+      lease: { database, release: () => undefined },
+      invalidated: () => void reopen(profile.id),
+      attachments,
+    });
+  };
   const openSession = async (
     profile: ConnectionProfile,
     mode: SessionMode,
     signal: AbortSignal,
     attach?: SessionAttachment & { readonly profile: ConnectionProfile },
   ): Promise<SqlSession> => {
+    if (profile.kind === 'plain') return openPlain(profile, attach);
     const at = changes;
     const addOns = (await optional?.addOns({ place: 'editor', connection: connectionOf(profile) })) ?? [];
     const session = await openEditorSession(dataAccess, profile, mode, signal, attach, addOns);

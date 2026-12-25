@@ -29,7 +29,7 @@ import { typeChangeAllowed } from './types';
 export const WARNINGS = {
   dropColumn: '-- Warning: this drops a column and the data in it.',
   dropTable: '-- Warning: this drops a table and the data in it.',
-  type: '-- Warning: this changes the type of a column; DuckLake reads the stored values as the new type, which can lose precision.',
+  type: '-- Warning: this changes the type of a column; the stored values are read as the new type, which can lose precision.',
   dropView: '-- Warning: this drops a view.',
   dropMacro: '-- Warning: this drops a macro with all its overloads.',
   replace: '-- Warning: this replaces the definition that the target has.',
@@ -75,6 +75,17 @@ interface Plan {
   readonly retypes: Map<string, Retype>;
   /** Target paths of the columns that keep another position than in the source after the script. */
   readonly moved: (readonly string[])[];
+  /** The target changes a type to any type that its values cast to: a DuckDB database without DuckLake. */
+  readonly anyType: boolean;
+}
+
+/**
+ * How the target takes the changes. `plain`: the target is a DuckDB database without DuckLake (#512), which changes a
+ * column to any type; `fromPlain`: the source is one. Either way the update leaves partitioning and sort order alone.
+ */
+export interface UpdateRules {
+  readonly plain?: boolean;
+  readonly fromPlain?: boolean;
 }
 
 function planLevel(
@@ -98,7 +109,7 @@ function planLevel(
       const allowed =
         kindOf(match.type) === 'leaf' &&
         kindOf(column.type) === 'leaf' &&
-        typeChangeAllowed(match.type, column.type);
+        (plan.anyType || typeChangeAllowed(match.type, column.type));
       const known = plan.retypes.get(foldIdentifier(at.name));
       if (known) known.allowed &&= allowed;
       else plan.retypes.set(foldIdentifier(at.name), { ...at, allowed });
@@ -298,12 +309,18 @@ function commentLines(source: TableState, target: TableState, missing: Missing):
  * Empty when the tables do not differ.
  */
 export function tableSteps(
-  source: TableState,
+  lakeSource: TableState,
   target: TableState,
   check: CatalogCheck,
   drops: Drops = dropsAtSnapshot(undefined),
+  rules: UpdateRules = {},
 ): Step[] {
-  const plan: Plan = { adds: [], drops: [], retypes: new Map(), moved: [] };
+  // A DuckDB database has no partitioning or sort order: the update keeps those of the target.
+  const source =
+    rules.plain || rules.fromPlain
+      ? { ...lakeSource, partitioning: target.partitioning, sortOrder: target.sortOrder }
+      : lakeSource;
+  const plan: Plan = { adds: [], drops: [], retypes: new Map(), moved: [], anyType: rules.plain === true };
   planLevel(source.columns, target.columns, [], undefined, plan);
   const table = qualifiedName(target.schemaName, target.name);
   const drop = (path: readonly string[]): string[] => [
@@ -339,7 +356,7 @@ export function tableSteps(
       ...(plan.moved.length === 0
         ? []
         : [
-            `-- DuckLake cannot move a column, so these keep another position than in the source: ${plan.moved.map((path) => commentName(...path)).join(', ')}.`,
+            `-- ALTER TABLE cannot move a column, so these keep another position than in the source: ${plan.moved.map((path) => commentName(...path)).join(', ')}.`,
           ]),
     ]),
   ];
@@ -351,4 +368,5 @@ export const tableUpdate = (
   target: TableState,
   check: CatalogCheck,
   drops?: Drops,
-): string[] => stepLines(tableSteps(source, target, check, drops));
+  rules?: UpdateRules,
+): string[] => stepLines(tableSteps(source, target, check, drops, rules));

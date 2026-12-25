@@ -3,15 +3,17 @@
 // starts with the checks of a read (`guardRelation`), and a time limit per table. Nothing changes the lake: no index, no
 // `fts` extension.
 import type * as Duckdb from '@duckdb/node-api';
-import { quoteLiteral } from '../catalog/ddl';
+import { quoteIdentifier, quoteLiteral } from '../catalog/ddl';
 import { interruptRepeatedly, loadEngine, MAX_TIMEOUT_MS } from '../duckdb/engine';
 import { scrubbed } from '../duckdb/messages';
 import { AantjeError, messageOf, userMessageOf } from '../errors';
 import { visibleLine } from '../markdown';
 import { relationName, setupStatements } from '../data/attach';
 import { dataError, secretsOf } from '../data/errors';
-import { guardRelation } from '../data/guard';
+import { guardPlainRelation, guardRelation } from '../data/guard';
 import { withOpenLake } from '../data/open-lake';
+import { withPlainConnection } from '../data/plain-relation';
+import type { PlainDatabase } from '../plain/database';
 import type { DataAccess, TableRef } from '../data/types';
 import { VALUE_CHARS } from './model';
 import type { ColumnFound, SearchOptions, SearchTable, TableOutcome } from './model';
@@ -127,6 +129,8 @@ interface TableSearch {
   readonly access: DataAccess;
   readonly options: SearchOptions;
   readonly text: TextBinding;
+  /** The shared database of a DuckDB connection without DuckLake (#512), whose own name takes the place of `lake`. */
+  readonly plain?: Pick<PlainDatabase, 'catalog' | 'inMemory'>;
 }
 
 /** The checks of a read, the columns of the chosen kinds, then the one query; inside the transaction of the table. */
@@ -144,11 +148,20 @@ async function searchInTransaction(
       return { getRowsJson: () => found };
     },
   };
-  await guardRelation(checked, table, access.snapshot, {
-    trusted: access.viewsTrusted,
-    storage: access.storage?.config,
-  });
-  const relation = relationName(table);
+  const { plain } = search;
+  if (plain) {
+    // A database in memory holds only what the user made in this window: its views need no trust.
+    await guardPlainRelation(checked, table, {
+      trusted: plain.inMemory || access.viewsTrusted === true,
+      catalog: plain.catalog,
+    });
+  } else {
+    await guardRelation(checked, table, access.snapshot, {
+      trusted: access.viewsTrusted,
+      storage: access.storage?.config,
+    });
+  }
+  const relation = plain ? relationName(table, quoteIdentifier(plain.catalog)) : relationName(table);
   const described = (await rows(`DESCRIBE SELECT * FROM ${relation}`)).map(([name, type]) => ({
     name: String(name),
     type: String(type),
@@ -285,11 +298,12 @@ async function closeLanes(lanes: readonly Lane[], access: DataAccess): Promise<v
 }
 
 async function searchWith(
-  instance: Duckdb.DuckDBInstance,
+  instance: { connect(): Promise<Duckdb.DuckDBConnection> },
   connection: Duckdb.DuckDBConnection,
   request: SearchRequest,
   onTable: (tableId: number, outcome: TableOutcome) => void,
   signal: AbortSignal,
+  plain?: PlainDatabase,
 ): Promise<void> {
   const { access, tables, options } = request;
   const main: Lane = { connection, stuck: false };
@@ -299,7 +313,7 @@ async function searchWith(
     while (lanes.length < wanted) lanes.push({ connection: await instance.connect(), stuck: false });
     const text = await bindText(access, lanes, options.text);
     if (options.match === 'regex') await checkPattern(main, text, access, signal);
-    await searchAll(lanes, tables, { access, options, text }, onTable, signal);
+    await searchAll(lanes, tables, { access, options, text, ...(plain ? { plain } : {}) }, onTable, signal);
   } finally {
     await closeLanes(lanes, access);
   }
@@ -318,6 +332,22 @@ export async function searchTables(
   const { access, tables } = request;
   const first = tables[0];
   if (first === undefined) return;
+  const fail = (cause: unknown): Error =>
+    cause instanceof AantjeError
+      ? cause
+      : dataError(cause, 'query', access, { schema: first.schema, table: first.name });
+  if (access.plainDatabase) {
+    // The lanes are connections of the shared database; each table has its own time limit, so the read has none.
+    const lease = await access.plainDatabase();
+    await withPlainConnection(
+      lease,
+      signal,
+      { cancelledText: CANCELLED, activity: 'Search Data' },
+      (connection) => searchWith(lease.database, connection, request, onTable, signal, lease.database),
+      fail,
+    );
+    return;
+  }
   await withOpenLake({
     engine: await loadEngine(),
     access,

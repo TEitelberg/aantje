@@ -231,11 +231,17 @@ export class ResultsPanels implements ResultsView {
 
   end(target: ResultsTarget, summary: ResultsRunSummary): void {
     this.entries.get(target.key)?.run.end(summary);
+    this.updateContext();
   }
 
   /** Brings the panel forward; the focus stays where it is. */
   reveal(target: ResultsTarget): void {
     this.entries.get(target.key)?.panel?.reveal(undefined, true);
+  }
+
+  /** The run that the results of the document show last, or undefined when it has none: what `editor_context` reads. */
+  lastRun(key: string): ResultsRunState | undefined {
+    return this.entries.get(key)?.run.state;
   }
 
   isCollapsed(key: string): boolean {
@@ -255,6 +261,22 @@ export class ResultsPanels implements ResultsView {
     const result = isCount(set) ? state?.resultSets[set as number] : undefined;
     const statement = result && state?.statements.find(({ index }) => index === result.statement);
     return found && statement?.readsOnly === true ? { key: found[0], sql: statement.sql } : undefined;
+  }
+
+  /**
+   * The document and the run of the page that the context of a menu names (`aantjePanel`), and the statement of the error
+   * under the mouse (`aantjeError`): what Ask aantje to Fix and Ask aantje to Explain ask about.
+   */
+  contextRun(
+    context: unknown,
+  ): { readonly key: string; readonly run: ResultsRunState; readonly error?: number } | undefined {
+    if (!isObject(context)) return undefined;
+    const found = [...this.entries].find(([, entry]) => entry.panelId === own(context, 'aantjePanel'));
+    const run = found?.[1].run.state;
+    const error = own(context, 'aantjeError');
+    return found && run
+      ? { key: found[0], run, ...(isCount(error) && { error: error as number }) }
+      : undefined;
   }
 
   /** Closes the results of the document and keeps the run, or shows the run below its editor again. */
@@ -366,6 +388,8 @@ export class ResultsPanels implements ResultsView {
     const entry = key === undefined ? undefined : this.entries.get(key);
     this.host.setContext?.('aantje.queryHasResults', entry !== undefined);
     this.host.setContext?.('aantje.queryResultsCollapsed', entry?.collapsed === true);
+    // Ask aantje to Fix after a run that failed, Ask aantje to Explain after one that did not.
+    this.host.setContext?.('aantje.queryFailed', entry?.run.state?.end?.failed === true);
   }
 
   private keepBelow(key: string, entry: Entry): void {

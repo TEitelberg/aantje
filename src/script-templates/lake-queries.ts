@@ -54,29 +54,36 @@ export function selectChange(ref: Ref<'detail'> & { readonly change: ChangedTabl
 }
 
 export function selectCatalog(tree: Tree, ref: Ref<'connection'>): string {
+  // A DuckDB database without DuckLake goes by its own name in the SQL editor (#512), and has no snapshots.
+  const { plain } = tree.state(ref.connectionId);
+  const catalog = plain ? quoteLiteral(plain.catalog) : lake;
   return blocks([
     [
-      CATALOG_NOTE,
+      ...(plain ? [] : [CATALOG_NOTE]),
       ...newestNote(tree, ref.connectionId, { several: true }),
       '-- The schemas',
-      `SELECT schema_name FROM duckdb_schemas() WHERE database_name = ${lake} ORDER BY schema_name;`,
+      `SELECT schema_name FROM duckdb_schemas() WHERE database_name = ${catalog} ORDER BY schema_name;`,
     ],
     [
       '-- The tables',
-      `SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = ${lake} ORDER BY schema_name, table_name;`,
+      `SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = ${catalog} ORDER BY schema_name, table_name;`,
     ],
     [
       '-- The views',
-      `SELECT schema_name, view_name FROM duckdb_views() WHERE database_name = ${lake} AND NOT internal ORDER BY schema_name, view_name;`,
+      `SELECT schema_name, view_name FROM duckdb_views() WHERE database_name = ${catalog} AND NOT internal ORDER BY schema_name, view_name;`,
     ],
     [
       '-- The macros',
-      `SELECT DISTINCT schema_name, function_name, function_type FROM duckdb_functions() WHERE database_name = ${lake} AND function_type IN ('macro', 'table_macro') ORDER BY schema_name, function_name;`,
+      `SELECT DISTINCT schema_name, function_name, function_type FROM duckdb_functions() WHERE database_name = ${catalog} AND function_type IN ('macro', 'table_macro') ORDER BY schema_name, function_name;`,
     ],
-    [
-      '-- The newest snapshots',
-      `SELECT * FROM ducklake_snapshots(${lake}) ORDER BY snapshot_id DESC LIMIT 50;`,
-    ],
+    ...(plain
+      ? []
+      : [
+          [
+            '-- The newest snapshots',
+            `SELECT * FROM ducklake_snapshots(${lake}) ORDER BY snapshot_id DESC LIMIT 50;`,
+          ],
+        ]),
   ]);
 }
 

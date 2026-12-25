@@ -37,9 +37,22 @@ export function fileRootsAnswer(existing: ConnectionProfile | undefined): string
   return existing === undefined || existing.kind === 'quack' ? '' : (existing.fileRoots ?? []).join('; ');
 }
 
-/** The question, when a connection that can have roots is edited. */
-export function fileRootsSteps(existing: ConnectionProfile | undefined): FileRootsStep[] {
-  if (existing === undefined || existing.kind === 'quack' || keptRoots(existing) !== undefined) {
+/**
+ * The question, when a connection that can have roots is edited. A DuckDB database without DuckLake has no data path,
+ * so its roots are its only folders: it is asked when the connection is added too.
+ */
+export function fileRootsSteps(existing: ConnectionProfile | undefined, plain = false): FileRootsStep[] {
+  if (plain && keptRoots(existing) === undefined) {
+    return [
+      {
+        field: 'fileRoots',
+        prompt:
+          'Folders with files to read, separated by semicolons: local folders or paths on a storage (s3://..., az://...). The Files folder lists them. Leave empty for none.',
+        validate: validateFileRoots,
+      },
+    ];
+  }
+  if (plain || existing === undefined || existing.kind === 'quack' || keptRoots(existing) !== undefined) {
     return [];
   }
   return [

@@ -1,6 +1,7 @@
 import { activityPage } from '../activity/page';
 import { advisorPage } from '../advisor/page';
 import { dashboardPage } from '../catalog-dashboard/page';
+import { databaseDashboardPage } from '../database-dashboard/page';
 import { dependenciesPage } from '../dependencies/page';
 import { detailsPage } from '../details/page';
 import { growthPage } from '../growth/page';
@@ -36,6 +37,7 @@ export const pageKinds: readonly PageKind<unknown>[] = [
   detailsPage,
   templatesPage,
   dashboardPage,
+  databaseDashboardPage,
   parquetPage,
   partitionPage,
   lastGoodPage,

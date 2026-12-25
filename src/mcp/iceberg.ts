@@ -10,7 +10,7 @@ import type { RequestedSync, SyncRequestArgs } from '../iceberg/sync-request';
 import type { IcebergTarget } from '../iceberg/target';
 import { answer, CONNECTION, SCHEMA } from './answer';
 import type { AnswerEnv } from './answer';
-import { named, openCatalog, ToolError } from './catalog';
+import { named, openLake, ToolError } from './catalog';
 import type { CatalogSource } from './catalog';
 
 export interface IcebergToolsEnv {
@@ -173,7 +173,7 @@ export function registerIcebergTools(server: McpServer, env: Env): void {
     },
     (args) =>
       answer(env, { tool: 'iceberg_status', connection: args.connection, args }, async () => {
-        const { profile } = await openCatalog(env, args.connection);
+        const { profile } = await openLake(env, args.connection, 'the sync to Iceberg');
         const records = env.records(profile.id);
         const checked = await Promise.all(
           targetsOf(env, profile.id, args.target).map(async (target) => ({
@@ -244,7 +244,7 @@ export function registerIcebergTools(server: McpServer, env: Env): void {
     },
     (args) =>
       answer(env, { tool: 'request_iceberg_sync', connection: args.connection, args }, async () => {
-        const { profile } = await openCatalog(env, args.connection);
+        const { profile } = await openLake(env, args.connection, 'the sync to Iceberg');
         const [target] = targetsOf(env, profile.id, args.target);
         if (!target) throw new ToolError(`The connection was not synced to "${args.target}".`);
         const records = env.records(profile.id).filter((record) => record.targetId === target.id);

@@ -18,7 +18,7 @@ export function detailsMarkdown(data: DetailsData, view: DetailsView = DEFAULT_V
   return [
     `# ${oneLine(reportHeading('Details', scopeSchema(data.scope)))} · ${oneLine(data.connection)}`,
     '',
-    `${tab} at snapshot @${data.snapshot}, read ${formatUtc(data.readAt)}.${filter === '' ? '' : ` Filter: ${code(filter)}.`}`,
+    `${tab}${data.plain ? '' : ` at snapshot @${data.snapshot}`}, read ${formatUtc(data.readAt)}.${filter === '' ? '' : ` Filter: ${code(filter)}.`}`,
     '',
     ...(cells.length === 0
       ? ['No object matches.']

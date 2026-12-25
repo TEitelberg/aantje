@@ -35,7 +35,7 @@ export interface RunScript {
   readonly base: number;
   /** The text is not in the document: its positions lead nowhere, and it can be opened as a new query. */
   readonly built?: boolean;
-  /** Its statements go into the Query History: Execute Query on DuckLake, Run Statement and Execute; not Explain, Analysis, Statistics. */
+  /** Its statements go into the Query History: Execute Query, Run Statement and Execute; not Explain, Analysis, Statistics. */
   readonly record?: boolean;
   /** The `COPY` of Run to File: it writes a local file and changes no lake, so the run asks for no commit message. */
   readonly toFile?: boolean;
@@ -84,13 +84,17 @@ export interface EditorRef {
 
 /**
  * A further connection that the session of one document attaches read-only, under `alias`: the source of Script as
- * Update of Data Compare. `dataPath` limits its storage secret.
+ * Update of Data Compare. `dataPath` limits its storage secret. `writable`: the target that a document of a DuckDB
+ * connection without DuckLake writes to, a lake attached read/write (#512).
  */
 export interface SessionAttachment {
   readonly connectionId: string;
   readonly alias: string;
   readonly dataPath: string | null;
+  readonly writable?: true;
 }
+
+type AttachedConnection = SessionAttachment & { readonly profile: ConnectionProfile };
 
 interface QueryEditorDeps {
   readonly profiles: {
@@ -127,7 +131,7 @@ interface Asked {
 
 const NO_PARAMETERS: Asked = {};
 
-interface QueryEditorState {
+export interface QueryEditorState {
   readonly connectionId: string;
   readonly connectionName: string;
   readonly mode: SessionMode;
@@ -420,7 +424,9 @@ export class QueryEditors {
     if (!entry || !profile) return;
     if (!hasReadOnlySessions(profile)) {
       this.deps.ui.info(
-        `A session on the DuckDB + Quack connection "${profile.name}" has no read-only mode: the server decides what its token may do.`,
+        profile.kind === 'plain'
+          ? `The SQL sessions of "${profile.name}" share its DuckDB database with the explorer, which the connection opens read-only or not: Edit Connection changes it.`
+          : `A session on the DuckDB + Quack connection "${profile.name}" has no read-only mode: the server decides what its token may do.`,
       );
       return;
     }
@@ -666,18 +672,12 @@ export class QueryEditors {
     if (entry.session) return entry.session;
     const opened = signatureOf(profile);
     const { explorer, ui } = this.deps;
-    const found = entry.attach && this.deps.profiles.get(entry.attach.connectionId);
-    const attached = found?.kind === 'module' ? undefined : found;
-    if (entry.attach && !attached) {
-      throw new AantjeError(
-        'INVALID_PROFILE',
-        'The connection that this document reads as its source was removed, so its session cannot attach it.',
-      );
-    }
+    const attach = this.attachmentOf(entry);
     // A writable session locks a DuckDB file exclusively, so the explorer must release it before the session attaches.
     const exclusive = claim(entry, this.entries.values(), profile, mode);
     const letGo = exclusive && explorer.status(profile.id) === 'connected';
     if (exclusive) await explorer.disconnect(profile.id);
+    await this.releaseWrittenLake(attach);
     if (profile.kind === 'module') {
       if (!this.deps.openModuleSession) {
         throw new AantjeError(
@@ -690,12 +690,7 @@ export class QueryEditors {
       return entry.session;
     }
     try {
-      entry.session = await this.deps.openSession(
-        profile,
-        mode,
-        signal,
-        entry.attach && attached ? { ...entry.attach, profile: attached } : undefined,
-      );
+      entry.session = await this.deps.openSession(profile, mode, signal, attach);
     } catch (error) {
       unclaim(entry);
       if (letGo) explorer.connect(profile.id);
@@ -712,6 +707,28 @@ export class QueryEditors {
       ui.info(`Disconnected the explorer from ${profile.name} while the editor has it open for writing.`);
     }
     return entry.session;
+  }
+
+  /** The connection that the session of the document attaches as well, if any; it fails when that one was removed. */
+  private attachmentOf(entry: Entry): AttachedConnection | undefined {
+    if (!entry.attach) return undefined;
+    const found = this.deps.profiles.get(entry.attach.connectionId);
+    if (!found || found.kind === 'module') {
+      throw new AantjeError(
+        'INVALID_PROFILE',
+        'The connection that this document reads as its source was removed, so its session cannot attach it.',
+      );
+    }
+    return { ...entry.attach, profile: found };
+  }
+
+  /** A lake in a DuckDB file that the session writes to is held by the explorer of that lake, which lets go (#512). */
+  private async releaseWrittenLake(attach: AttachedConnection | undefined): Promise<void> {
+    if (!attach?.writable || attach.profile.kind !== 'duckdb') return;
+    const { explorer, ui } = this.deps;
+    if (explorer.status(attach.profile.id) !== 'connected') return;
+    await explorer.disconnect(attach.profile.id);
+    ui.info(`Disconnected the explorer from ${attach.profile.name} while this document writes to it.`);
   }
 
   /**
@@ -804,6 +821,7 @@ function quietRun(session: SqlSession, parameters?: RunParameters): QuietRun {
 }
 
 function modeOf(entry: Entry, profile: EditorConnection): SessionMode {
+  if (profile.kind === 'plain') return profile.readOnly === true ? 'read-only' : 'read-write';
   if (profile.kind === 'module' || !hasReadOnlySessions(profile)) return 'read-write';
   return entry.override ?? (profile.readOnly ? 'read-only' : 'read-write');
 }

@@ -1,6 +1,6 @@
 // Bundles the extension into dist/extension.js. Everything is bundled except the `vscode` API and the
 // native DuckDB bindings, which ship as regular node_modules inside the (platform specific) VSIX.
-import { copyFileSync, mkdirSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import * as esbuild from 'esbuild';
 import { esbuildOptional, moduleFolders } from './scripts/optional-module.mjs';
@@ -80,6 +80,46 @@ const awsOptions = {
   outfile: 'dist/aws-sdk.js',
 };
 
+// The page of show_result (ui://aantje/result), one self-contained HTML file with its script inside, as MCP
+// Apps hosts render it in a sandboxed frame without network.
+const mcpAppOptions = {
+  ...gridClientOptions,
+  entryPoints: ['src/mcp-app/client.ts'],
+  outfile: 'dist/mcp-app.js',
+  sourcemap: true,
+  plugins: [
+    {
+      // zod (through the MCP SDK) exports all its locales as one namespace, which esbuild keeps whole (259 kB); the page
+      // uses none of them, and zod takes English from locales/en.js itself. ext-apps 2.2 drops them the same way.
+      name: 'no-zod-locales',
+      setup(build) {
+        build.onResolve({ filter: /^\.\.\/locales\/index\.js$/ }, (args) =>
+          /zod[\\/]v4[\\/](classic|core|mini)[\\/]/.test(args.importer)
+            ? { path: 'zod-locales', namespace: 'empty' }
+            : undefined,
+        );
+        build.onLoad({ filter: /.*/, namespace: 'empty' }, () => ({ contents: 'export {};', loader: 'js' }));
+      },
+    },
+    {
+      name: 'mcp-app-html',
+      setup(build) {
+        build.onEnd((result) => {
+          if (result.errors.length > 0) return;
+          const script = readFileSync('dist/mcp-app.js', 'utf8')
+            .replace(/\n\/\/# sourceMappingURL=.*\s*$/, '')
+            .replaceAll('</script', '<\\/script');
+          const page = readFileSync('src/mcp-app/page.html', 'utf8');
+          writeFileSync(
+            'dist/mcp-app.html',
+            page.replace('/*APP*/', () => script),
+          );
+        });
+      },
+    },
+  ],
+};
+
 const bundles = [
   options,
   gridClientOptions,
@@ -87,6 +127,7 @@ const bundles = [
   planClientOptions,
   bridgeOptions,
   awsOptions,
+  mcpAppOptions,
 ];
 
 if (watch) {
@@ -99,6 +140,7 @@ if (watch) {
       'dist/report-client.js.map',
       'dist/plan-client.js.map',
       'dist/aws-sdk.js.map',
+      'dist/mcp-app.js.map',
     ],
     outFile: 'THIRD-PARTY-NOTICES.md',
   });

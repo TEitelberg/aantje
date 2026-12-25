@@ -364,6 +364,11 @@ export interface StorageStepEnv {
   readonly dataPath: () => Promise<string | null | undefined>;
   /** Whether the edited connection has a storage of its own (or the legacy Azure account), which decides the preselected kind. */
   readonly hasStorage: boolean;
+  /**
+   * What the storage holds: the data files of the lake, or the folders of a DuckDB database without DuckLake, whose
+   * `dataPath` is then the first folder on a storage.
+   */
+  readonly holds?: 'lake' | 'folders';
 }
 
 const is =
@@ -395,11 +400,16 @@ function kindStep(env: StorageStepEnv): StorageStep {
       }
       const proposed = proposeKind(found?.family);
       const current = answers.storageKind === '' ? proposed : answers.storageKind;
+      const folders = env.holds === 'folders';
       const kind = await pick(
         heading,
         found === undefined
-          ? 'where are the data files of the lake stored?'
-          : `the data path of the catalog is ${path ?? ''}. Where are the data files stored?`,
+          ? folders
+            ? 'where are the folders stored?'
+            : 'where are the data files of the lake stored?'
+          : folders
+            ? `the folder ${path ?? ''} is on a storage. Where is it stored?`
+            : `the data path of the catalog is ${path ?? ''}. Where are the data files stored?`,
         KIND_ITEMS,
         current,
       );

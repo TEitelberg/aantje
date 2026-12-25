@@ -23,6 +23,8 @@ export interface Side {
   readonly snapshot: SnapshotId;
   /** The tree shows a chosen snapshot instead of following the newest; a script says that it acts on the newest. */
   readonly pinned: boolean;
+  /** A DuckDB database without DuckLake (#512): no snapshot to name, and the rules of DuckDB for a script. */
+  readonly plain?: true;
 }
 
 export interface TableSide extends Side {
@@ -34,7 +36,8 @@ export const sideName = (side: Side, object: string): string =>
   `${commentText(side.connectionName)} · ${commentText(object)}`;
 
 /** `lake · staging.orders @56`: a side as titles name it. */
-const sideTitle = (side: Side, object: string): string => `${sideName(side, object)} @${side.snapshot}`;
+const sideTitle = (side: Side, object: string): string =>
+  side.plain ? sideName(side, object) : `${sideName(side, object)} @${side.snapshot}`;
 
 export interface TablesComparison {
   readonly differences: TableDifferences;
@@ -69,7 +72,7 @@ const tableName = ({ table }: TableSide): string => `${table.schemaName}.${table
 
 /** Two tables, matched column by column by name: the counts by side and the two documents. */
 export function compareTwoTables(left: TableSide, right: TableSide): TablesComparison {
-  const differences = compareTables(left.table, right.table);
+  const differences = compareTables(left.table, right.table, !left.plain && !right.plain);
   const differs = hasDifferences(differences);
   const document = (side: TableSide): SchemaDocument => ({
     key: { connectionId: side.connectionId, tableId: side.table.id, snapshot: side.snapshot, full: true },

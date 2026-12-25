@@ -31,9 +31,12 @@ export async function exportToFile(
     );
     if (!(await confirmTargetRows(file, rows))) return;
   }
+  // A DuckDB database without DuckLake has no snapshot to name (#512).
   const origin = await withLogo(extensionUri, {
     connection: target.profile.name,
-    snapshot: snapshot === undefined ? 'latest' : `@${snapshot}`,
+    ...(target.profile.kind === 'plain'
+      ? {}
+      : { snapshot: snapshot === undefined ? 'latest' : `@${snapshot}` }),
   });
   const rows = await saveTo(file.save, () =>
     writingFile(file.path, () =>

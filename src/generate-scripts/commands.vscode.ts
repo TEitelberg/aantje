@@ -104,7 +104,7 @@ async function run(env: GenerateScriptsEnv, ref: NodeRef | undefined): Promise<v
   const objects = lakeObjects(lake, ref.kind === 'schema' ? ref.schema.id : undefined);
   if (objects.length === 0) {
     void vscode.window.showInformationMessage(
-      `The ${ref.kind === 'schema' ? 'schema' : 'catalog'} has no tables, views or macros at snapshot ${snapshot}.`,
+      `The ${ref.kind === 'schema' ? 'schema' : 'catalog'} has no tables, views or macros${env.tree.state(connectionId).plain ? '' : ` at snapshot ${snapshot}`}.`,
     );
     return;
   }

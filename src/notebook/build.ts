@@ -2,17 +2,26 @@ import type { SnapshotId } from '../catalog/model';
 import { qualifiedName } from '../catalog/ddl';
 import { regionOfRdsHost } from '../aws/allow-ip';
 import { signsInWithAwsIam, signsInWithEntra } from '../connections/profile';
-import type { ConnectionProfile } from '../connections/profile';
+import type { LakeProfile } from '../connections/profile';
 import { firstSchemaQuery } from '../data/attach';
 import { MEMORY_LIMIT } from '../data/instance';
 import { PREVIEW_LIMIT } from '../data/types';
 import type { S3Settings, TableRef } from '../data/types';
 import { inlineCode } from '../markdown';
-import { storedValueNames } from '../storage/config';
-import type { AzureStorage, OneLakeStorage, StorageConfig, StoredValueName } from '../storage/config';
-import { storageExtensions, storageSecretTemplate } from '../storage/statements';
-import type { SecretTemplateField } from '../storage/statements';
-import { pyString } from './python';
+import type { StorageConfig } from '../storage/config';
+import { DATA_FRAMES, kernelLine, pyString } from './python';
+import type { DataFrameLibrary } from './python';
+import {
+  entraStorage,
+  notebookSecretName,
+  optionalString,
+  storageExtensionStatements,
+  storageSecretText,
+  storageSetupLines,
+  storageSignInLines,
+  storageVariableNames,
+  storageVariables,
+} from './storage';
 
 export interface NotebookCell {
   readonly kind: 'markdown' | 'code';
@@ -20,15 +29,15 @@ export interface NotebookCell {
   readonly source: string;
 }
 
-export interface NotebookSpec {
-  readonly connectionName: string;
+/**
+ * What the cells that attach a lake as `lake` need. The notebook of a table attaches it read-only at a snapshot; the
+ * notebook that loads a file into it (#561) attaches it writable.
+ */
+export interface LakeAttach {
   /** Never carries a password. */
-  readonly profile: ConnectionProfile;
-  readonly table: TableRef;
-  /** Undefined: the notebook follows the latest snapshot. */
+  readonly profile: LakeProfile;
+  /** Undefined: the notebook follows the latest snapshot. Not used when `writable`. */
   readonly snapshot?: SnapshotId;
-  /** The snapshot the tree showed; informational. */
-  readonly shownSnapshot?: SnapshotId;
   /** The `aantje.s3.*` settings values, never credentials: what a connection without `storage` uses. */
   readonly s3: S3Settings;
   /**
@@ -37,6 +46,19 @@ export interface NotebookSpec {
    */
   readonly storage?: StorageConfig;
   readonly extensionDirectory?: string;
+  /** Attached without READ_ONLY and without a snapshot, so that the notebook writes into the lake. */
+  readonly writable?: boolean;
+  /** Extensions that the notebook installs and loads besides those of the catalog and the storage (excel). */
+  readonly extensions?: readonly string[];
+}
+
+export interface NotebookSpec extends LakeAttach {
+  readonly connectionName: string;
+  /** The library of the DataFrame of the query cell; pandas when not given (#557). */
+  readonly frame?: DataFrameLibrary;
+  readonly table: TableRef;
+  /** The snapshot the tree showed; informational. */
+  readonly shownSnapshot?: SnapshotId;
   /** `YYYY-MM-DD`; passed in so that the function stays pure. */
   readonly generatedOn: string;
 }
@@ -49,7 +71,7 @@ const KIND_NAMES = {
 } as const;
 
 // The extensions next to ducklake; Quack sends its requests through httpfs.
-const CATALOG_EXTENSIONS: Readonly<Record<ConnectionProfile['kind'], readonly string[]>> = {
+const CATALOG_EXTENSIONS: Readonly<Record<LakeProfile['kind'], readonly string[]>> = {
   postgres: ['postgres'],
   sqlite: ['sqlite'],
   duckdb: [],
@@ -57,7 +79,7 @@ const CATALOG_EXTENSIONS: Readonly<Record<ConnectionProfile['kind'], readonly st
 };
 
 // The variable that holds the password or token; the configuration cell reads it, the connection cell deletes it.
-const SECRET_VARIABLES: Readonly<Record<ConnectionProfile['kind'], string | undefined>> = {
+const SECRET_VARIABLES: Readonly<Record<LakeProfile['kind'], string | undefined>> = {
   postgres: 'PG_PASSWORD',
   sqlite: undefined,
   duckdb: undefined,
@@ -67,18 +89,36 @@ const SECRET_VARIABLES: Readonly<Record<ConnectionProfile['kind'], string | unde
 /** Builds the cells of a notebook that queries one table; its attach SQL mirrors `src/data/attach.ts`. */
 export function buildNotebook(spec: NotebookSpec): NotebookCell[] {
   const tableName = `${spec.table.schema}.${spec.table.table}`;
-  const entra = entraSignIn(spec);
+  const frame = spec.frame ?? 'pandas';
   return [
     markdown(titleCell(spec, tableName)),
-    code([`%pip install "duckdb>=2.0.0" pandas${entra ? ' azure-identity' : ''}`]),
-    code(importsCell()),
-    code(configurationCell(spec)),
-    ...(entra ? [code(signInCell(spec, entra))] : []),
-    code(connectCell(spec)),
+    code([`%pip install "duckdb>=2.0.0" ${DATA_FRAMES[frame].packages}${lakeSignInPackages(spec)}`]),
+    ...lakeCells(spec),
     markdown(askCell()),
-    code(queryCell(spec.table)),
-    markdown(nextStepsCell(spec.profile)),
+    code(queryCell(spec.table, frame)),
+    markdown(nextStepsCell(spec.profile, frame)),
   ];
+}
+
+/** The imports, configuration, sign-in (when needed) and connection cells: afterwards `con` has the lake as `lake`. */
+export function lakeCells(attach: LakeAttach): NotebookCell[] {
+  const entra = entraSignIn(attach);
+  return [
+    code(importsCell()),
+    code(configurationCell(attach)),
+    ...(entra ? [code(signInCell(attach, entra))] : []),
+    code(connectCell(attach)),
+  ];
+}
+
+/** What the first cell installs for the sign-in of the lake besides DuckDB: azure-identity for an Entra sign-in. */
+export function lakeSignInPackages(attach: LakeAttach): string {
+  return entraSignIn(attach) ? ' azure-identity' : '';
+}
+
+/** The sentences of the title cell on the secrets of the lake: where each comes from and when the kernel drops it. */
+export function lakeSecretsText(attach: LakeAttach): string {
+  return `this notebook stores no password. ${catalogSecretText(attach.profile)}${storageSecretsText(attach)}The connection cell deletes the secrets from the kernel after use, so run the cells from the configuration cell on.`;
 }
 
 function markdown(lines: readonly string[]): NotebookCell {
@@ -97,14 +137,6 @@ function titleCell(spec: NotebookSpec, tableName: string): string[] {
     spec.snapshot === undefined
       ? `follows the latest snapshot${shown}`
       : `pinned to snapshot ${spec.snapshot}`;
-  const secretSource =
-    spec.profile.kind === 'postgres' && signsInWithAwsIam(spec.profile)
-      ? `The PostgreSQL server takes an IAM token as the password (valid 15 minutes): create one with \`aws rds generate-db-auth-token --hostname ${spec.profile.host} --port ${spec.profile.port} --username ${spec.profile.user}${regionOption(spec.profile.host)}\` and enter it when the configuration cell asks, or set \`PGPASSWORD\`. `
-      : spec.profile.kind === 'postgres' && !signsInWithEntra(spec.profile)
-        ? 'The PostgreSQL password is read from the environment variable `PGPASSWORD` or asked for when you run the configuration cell. '
-        : spec.profile.kind === 'quack'
-          ? 'The token of the Quack server is read from the environment variable `QUACK_TOKEN` or asked for when you run the configuration cell. '
-          : '';
   const attached = spec.profile.kind === 'quack' ? '' : ' read-only';
   return [
     `# ${inlineCode(tableName)}`,
@@ -112,13 +144,26 @@ function titleCell(spec: NotebookSpec, tableName: string): string[] {
     `Generated by aantje on ${spec.generatedOn} for ${inlineCode(tableName)} of the connection ${inlineCode(spec.connectionName)} (${kind} catalog). The notebook attaches the DuckLake catalog${attached} with DuckDB and queries it.`,
     '',
     `- **Snapshot:** ${snapshot}. Change \`SNAPSHOT\` in the configuration cell to read another snapshot.`,
-    '- **Kernel:** select a Python 3 kernel in the Jupyter extension. The first code cell installs `duckdb` and `pandas`; if the import fails afterwards, restart the kernel and run the cells again from the second code cell.',
+    kernelLine(spec.frame ?? 'pandas'),
     '- **Run:** run the cells from top to bottom, then edit `QUERY` to ask your own question.',
-    `- **Secrets:** this notebook stores no password. ${secretSource}${storageSecretsText(spec)}The connection cell deletes the secrets from the kernel after use, so run the cells from the configuration cell on.`,
+    `- **Secrets:** ${lakeSecretsText(spec)}`,
   ];
 }
 
-function importsCell(): string[] {
+function catalogSecretText(profile: LakeProfile): string {
+  if (profile.kind === 'postgres' && signsInWithAwsIam(profile)) {
+    return `The PostgreSQL server takes an IAM token as the password (valid 15 minutes): create one with \`aws rds generate-db-auth-token --hostname ${profile.host} --port ${profile.port} --username ${profile.user}${regionOption(profile.host)}\` and enter it when the configuration cell asks, or set \`PGPASSWORD\`. `;
+  }
+  if (profile.kind === 'postgres' && !signsInWithEntra(profile)) {
+    return 'The PostgreSQL password is read from the environment variable `PGPASSWORD` or asked for when you run the configuration cell. ';
+  }
+  return profile.kind === 'quack'
+    ? 'The token of the Quack server is read from the environment variable `QUACK_TOKEN` or asked for when you run the configuration cell. '
+    : '';
+}
+
+/** The imports of a notebook that creates DuckDB secrets, with `lit` to quote their values. */
+export function importsCell(): string[] {
   return [
     'import atexit',
     'import getpass',
@@ -135,13 +180,14 @@ function importsCell(): string[] {
   ];
 }
 
-function configurationCell({ profile, snapshot, s3, storage, extensionDirectory }: NotebookSpec): string[] {
+function configurationCell(attach: LakeAttach): string[] {
+  const { profile, snapshot, s3, storage, extensionDirectory, writable } = attach;
   return [
     ...catalogVariables(profile),
     '',
-    '# Snapshot to read; None follows the latest snapshot.',
-    `SNAPSHOT = ${snapshot ?? 'None'}`,
-    '',
+    ...(writable
+      ? []
+      : ['# Snapshot to read; None follows the latest snapshot.', `SNAPSHOT = ${snapshot ?? 'None'}`, '']),
     ...(storage === undefined ? s3Variables(s3) : storageVariables(storage)),
     '',
     '# Where DuckDB keeps its extensions; None uses the DuckDB default and downloads them on first use.',
@@ -149,7 +195,8 @@ function configurationCell({ profile, snapshot, s3, storage, extensionDirectory 
   ];
 }
 
-function s3Variables(s3: S3Settings): string[] {
+/** The configuration lines of the `aantje.s3.*` settings and the S3 credentials of the environment. */
+export function s3Variables(s3: S3Settings): string[] {
   return [
     '# S3: only needed when the data files of the table are stored on S3.',
     '# AWS without an endpoint: set the environment variables, or assign S3_KEY_ID and S3_SECRET_KEY with getpass.getpass().',
@@ -165,7 +212,7 @@ function s3Variables(s3: S3Settings): string[] {
   ];
 }
 
-function catalogVariables(profile: ConnectionProfile): string[] {
+function catalogVariables(profile: LakeProfile): string[] {
   if (signsInWithEntra(profile)) {
     return catalogVariablesOf(profile).map((line) =>
       line.startsWith('PG_PASSWORD = ') ? 'PG_PASSWORD = None  # the sign-in cell sets a token' : line,
@@ -174,7 +221,7 @@ function catalogVariables(profile: ConnectionProfile): string[] {
   return catalogVariablesOf(profile);
 }
 
-function catalogVariablesOf(profile: ConnectionProfile): string[] {
+function catalogVariablesOf(profile: LakeProfile): string[] {
   if (profile.kind === 'quack') {
     return [
       '# DuckLake catalog (DuckDB + Quack server).',
@@ -204,18 +251,13 @@ function catalogVariablesOf(profile: ConnectionProfile): string[] {
   ];
 }
 
-function optionalString(value: string | undefined): string {
-  const trimmed = value?.trim() ?? '';
-  return trimmed === '' ? 'None' : pyString(trimmed);
-}
-
-function connectCell({ profile, storage }: NotebookSpec): string[] {
+function connectCell({ profile, storage, writable, extensions: more = [] }: LakeAttach): string[] {
   const secret = SECRET_VARIABLES[profile.kind];
   const storageStatements = storage === undefined ? [] : storageExtensionStatements(storage).all;
   const catalogExtensions = CATALOG_EXTENSIONS[profile.kind].filter(
     (name) => !storageStatements.includes(`LOAD ${name}`),
   );
-  const extensions = ['ducklake', ...catalogExtensions].map((name) => pyString(name)).join(', ');
+  const extensions = ['ducklake', ...catalogExtensions, ...more].map((name) => pyString(name)).join(', ');
   return [
     '# Like the extension: no secrets written to disk, a private temporary directory, a memory limit.',
     "TEMP_DIRECTORY = tempfile.mkdtemp(prefix='aantje-duckdb-')",
@@ -247,7 +289,7 @@ function connectCell({ profile, storage }: NotebookSpec): string[] {
     ...(profile.kind === 'postgres' ? postgresSecretLines() : []),
     ...(profile.kind === 'quack' ? quackSecretLines() : []),
     '',
-    ...attachLines(profile),
+    ...attachLines(profile, writable === true),
     '# After the ATTACH nothing installs or loads an extension on its own any more.',
     "con.execute('SET autoinstall_known_extensions = false')",
     "con.execute('SET autoload_known_extensions = false')",
@@ -286,7 +328,8 @@ function quackSecretLines(): string[] {
   ];
 }
 
-function s3SecretLines(): string[] {
+/** The lines that create the S3 secret of the `aantje.s3.*` settings when `use_s3` is set. */
+export function s3SecretLines(): string[] {
   return [
     'if use_s3:',
     '    s3 = []',
@@ -328,7 +371,10 @@ function postgresSecretLines(): string[] {
   ];
 }
 
-function attachLines(profile: ConnectionProfile): string[] {
+function attachLines(profile: LakeProfile, writable: boolean): string[] {
+  if (writable) {
+    return writableAttachLines(profile);
+  }
   const options =
     profile.kind === 'postgres'
       ? [
@@ -343,19 +389,43 @@ function attachLines(profile: ConnectionProfile): string[] {
             "    options.append('META_SSL_FINGERPRINT ' + lit(QUACK_FINGERPRINT))",
           ]
         : ["options = ['READ_ONLY']"];
-  const target =
-    profile.kind === 'postgres'
-      ? "'ducklake:postgres:'"
-      : profile.kind === 'quack'
-        ? "'ducklake:' + QUACK_URI"
-        : profile.kind === 'sqlite'
-          ? "'ducklake:sqlite:' + CATALOG_PATH"
-          : "'ducklake:' + CATALOG_PATH";
   return [
     ...options,
     'if SNAPSHOT is not None:',
     "    options.append('SNAPSHOT_VERSION ' + str(SNAPSHOT))",
-    `con.execute('ATTACH ' + lit(${target}) + ' AS lake (' + ', '.join(options) + ')')`,
+    `con.execute('ATTACH ' + lit(${attachTarget(profile)}) + ' AS lake (' + ', '.join(options) + ')')`,
+  ];
+}
+
+function attachTarget(profile: LakeProfile): string {
+  return profile.kind === 'postgres'
+    ? "'ducklake:postgres:'"
+    : profile.kind === 'quack'
+      ? "'ducklake:' + QUACK_URI"
+      : profile.kind === 'sqlite'
+        ? "'ducklake:sqlite:' + CATALOG_PATH"
+        : "'ducklake:' + CATALOG_PATH";
+}
+
+// Without READ_ONLY and without a snapshot, which would make the lake read-only; a catalog file takes no option.
+function writableAttachLines(profile: LakeProfile): string[] {
+  const options =
+    profile.kind === 'postgres'
+      ? [
+          'options = ["META_SECRET \'aantje_pg\'"]',
+          'if PG_METADATA_SCHEMA:',
+          "    options.append('METADATA_SCHEMA ' + lit(PG_METADATA_SCHEMA))",
+        ]
+      : profile.kind === 'quack'
+        ? [
+            "options = ['CREATE_IF_NOT_EXISTS false', 'META_DISABLE_SSL ' + ('false' if QUACK_TLS else 'true')]",
+            'if QUACK_TLS and QUACK_FINGERPRINT:',
+            "    options.append('META_SSL_FINGERPRINT ' + lit(QUACK_FINGERPRINT))",
+          ]
+        : ['options = []'];
+  return [
+    ...options,
+    `con.execute('ATTACH ' + lit(${attachTarget(profile)}) + ' AS lake' + (' (' + ', '.join(options) + ')' if options else ''))`,
   ];
 }
 
@@ -367,12 +437,12 @@ function askCell(): string[] {
   ];
 }
 
-function queryCell(table: TableRef): string[] {
+function queryCell(table: TableRef, frame: DataFrameLibrary): string[] {
   const query = `SELECT * FROM lake.${qualifiedName(table.schema, table.table)} LIMIT ${PREVIEW_LIMIT}`;
-  return [`QUERY = ${pyString(query, true)}`, 'con.sql(QUERY).df()'];
+  return [`QUERY = ${pyString(query, true)}`, `con.sql(QUERY).${DATA_FRAMES[frame].method}()`];
 }
 
-function nextStepsCell(profile: ConnectionProfile): string[] {
+function nextStepsCell(profile: LakeProfile, frame: DataFrameLibrary): string[] {
   // DuckDB 2.0.0 accepted READ_ONLY for Quack without enforcing it, and DuckDB 2.0.1 refuses it, so a Quack lake is
   // attached without it.
   const readOnly =
@@ -384,62 +454,13 @@ function nextStepsCell(profile: ConnectionProfile): string[] {
     '',
     `- Change \`QUERY\` and run the cell again. ${readOnly}`,
     '- Print the result as text with `con.sql(QUERY).show()` or fetch it as Python tuples with `con.sql(QUERY).fetchall()`.',
-    '- Time travel: set `SNAPSHOT` in the configuration cell and run the cells from there on. List the snapshots with `con.sql("SELECT * FROM ducklake_snapshots(\'lake\')").df()`.',
+    `- Time travel: set \`SNAPSHOT\` in the configuration cell and run the cells from there on. List the snapshots with \`con.sql("SELECT * FROM ducklake_snapshots('lake')").${DATA_FRAMES[frame].method}()\`.`,
   ];
 }
 
-// --- The storage of a connection -----------------------------------------------------------------------------------
-//
-// The notebook creates the same secret as the engine. `storageSecretTemplate` (src/storage/statements.ts) returns the
-// statement of the engine as fields with the secret values left out; `secretSqlLines` turns them into a Python function
-// that puts the values of variables back in, so the statement text comes from the one set of builders and
-// notebook-run.test.ts can compare it with `setupStatements`. The values come from environment variables or a prompt
-// in the configuration cell, or from the device code sign-in cell; they never appear in a cell. Only the name of the
-// secret differs from the engine's: one per connection.
+// The sign-in of the catalog and the storage; the storage lines come from storage.ts.
 
-const VALUE_VARIABLES: Readonly<Record<StoredValueName | 'accessToken', string>> = {
-  keyId: 'STORAGE_KEY_ID',
-  secretKey: 'STORAGE_SECRET_KEY',
-  sessionToken: 'STORAGE_SESSION_TOKEN',
-  connectionString: 'STORAGE_CONNECTION_STRING',
-  accountKey: 'STORAGE_ACCOUNT_KEY',
-  sasToken: 'STORAGE_SAS_TOKEN',
-  clientSecret: 'STORAGE_CLIENT_SECRET',
-  accessToken: 'STORAGE_ACCESS_TOKEN',
-};
-
-const VALUE_ENVIRONMENT: Readonly<Record<StoredValueName, string>> = {
-  keyId: 'AWS_ACCESS_KEY_ID',
-  secretKey: 'AWS_SECRET_ACCESS_KEY',
-  sessionToken: 'AWS_SESSION_TOKEN',
-  connectionString: 'AZURE_STORAGE_CONNECTION_STRING',
-  accountKey: 'AZURE_STORAGE_ACCOUNT_KEY',
-  sasToken: 'AZURE_STORAGE_SAS_TOKEN',
-  clientSecret: 'AZURE_CLIENT_SECRET',
-};
-
-// A session token is optional: no prompt, and the secret leaves the field out when it is empty.
-const VALUE_PROMPTS: Readonly<Partial<Record<StoredValueName, string>>> = {
-  keyId: 'Storage access key id: ',
-  secretKey: 'Storage secret access key: ',
-  connectionString: 'Azure storage connection string: ',
-  accountKey: 'Azure storage account key: ',
-  sasToken: 'Azure storage SAS token: ',
-  clientSecret: 'Azure client secret: ',
-};
-
-const STORAGE_SCOPE = 'https://storage.azure.com/.default';
 const POSTGRES_SCOPE = 'https://ossrdbms-aad.database.windows.net/.default';
-
-/** The secret of a notebook: one name per connection, a plain identifier whatever the id of the profile is. */
-export function notebookSecretName(profileId: string): string {
-  const id = profileId
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 40);
-  return id === '' ? 'aantje_storage' : `aantje_storage_${id}`;
-}
 
 interface EntraSignIn {
   /** The storage is read with the token. */
@@ -449,11 +470,8 @@ interface EntraSignIn {
   readonly tenant: string | undefined;
 }
 
-const entraStorage = (storage: StorageConfig | undefined): storage is AzureStorage | OneLakeStorage =>
-  (storage?.kind === 'azure' || storage?.kind === 'onelake') && storage.signIn === 'entra';
-
 // The kernel cannot receive the token of the VS Code account, so an Entra sign-in asks for a device code.
-function entraSignIn({ profile, storage }: NotebookSpec): EntraSignIn | undefined {
+function entraSignIn({ profile, storage }: LakeAttach): EntraSignIn | undefined {
   const forStorage = entraStorage(storage);
   const postgres = signsInWithEntra(profile);
   if (!forStorage && !postgres) {
@@ -465,109 +483,7 @@ function entraSignIn({ profile, storage }: NotebookSpec): EntraSignIn | undefine
   return { storage: forStorage, postgres, tenant };
 }
 
-function storageVariableNames(storage: StorageConfig): string[] {
-  return [
-    ...storedValueNames(storage).map((name) => VALUE_VARIABLES[name]),
-    ...(entraStorage(storage) ? [VALUE_VARIABLES.accessToken] : []),
-  ];
-}
-
-function storageVariables(storage: StorageConfig): string[] {
-  const lines = storedValueNames(storage).flatMap((name) => {
-    const variable = VALUE_VARIABLES[name];
-    const environment = `os.environ.get(${pyString(VALUE_ENVIRONMENT[name])})`;
-    const prompt = VALUE_PROMPTS[name];
-    const read =
-      prompt === undefined ? environment : `${environment} or getpass.getpass(${pyString(prompt)})`;
-    return [
-      `${variable} = ${read}`,
-      ...(name === 'sasToken' ? [`${variable} = ${variable}.removeprefix('?')`] : []),
-      // Both values go into a connection string whose parts a `;` would separate.
-      ...(name === 'accountKey' || name === 'sasToken'
-        ? [
-            `if ';' in ${variable}:`,
-            "    raise ValueError('A semicolon would split the connection string of the storage account.')",
-          ]
-        : []),
-    ];
-  });
-  return [
-    `# Storage (${storage.kind}): the secret values come from environment variables, else they are asked for here.`,
-    ...(lines.length === 0 ? ['# This sign-in needs no secret value here.'] : lines),
-  ];
-}
-
-function storageExtensionStatements(storage: StorageConfig): {
-  all: string[];
-  common: string[];
-  linux: string[];
-} {
-  const resolved = { config: storage, values: {} };
-  const common = storageExtensions(resolved, 'win32');
-  const all = storageExtensions(resolved, 'linux');
-  return { all, common, linux: all.filter((statement) => !common.includes(statement)) };
-}
-
-function storageSetupLines(storage: StorageConfig, secretName: string): string[] {
-  const { common, linux } = storageExtensionStatements(storage);
-  const hasSecret = storageSecretTemplate(storage, secretName) !== undefined;
-  return [
-    ...(linux.length === 0 ? [] : ['import sys', '']),
-    ...common.map((statement) => `con.execute(${pyString(statement)})`),
-    ...(linux.length === 0
-      ? []
-      : [
-          "if sys.platform.startswith('linux'):",
-          ...linux.map((statement) => `    con.execute(${pyString(statement)})`),
-        ]),
-    ...(entraStorage(storage) || !hasSecret ? [] : ['', ...secretSqlLines(storage, secretName), '']),
-    ...(hasSecret ? ['con.execute(storage_secret_sql())'] : []),
-    '',
-  ];
-}
-
-// The Python function that returns the secret statement; empty when the storage has none.
-function secretSqlLines(storage: StorageConfig, secretName: string): string[] {
-  const template = storageSecretTemplate(storage, secretName);
-  if (template === undefined) {
-    return [];
-  }
-  return [
-    'def storage_secret_sql():',
-    '    fields = []',
-    ...template.fields.flatMap((field) => {
-      const append = `fields.append(${fieldExpression(field)})`;
-      const [first] = field.values;
-      return field.optional && first !== undefined
-        ? [`    if ${VALUE_VARIABLES[first]}:`, `        ${append}`]
-        : [`    ${append}`];
-    }),
-    `    return ${pyString(`CREATE OR REPLACE SECRET ${template.name} (`)} + ', '.join(fields) + ')'`,
-  ];
-}
-
-// A value between two quotes is the whole SQL literal; inside a longer literal only its escaped text is put in.
-function fieldExpression({ parts, values }: SecretTemplateField): string {
-  const terms: string[] = [];
-  let pending = parts[0] ?? '';
-  values.forEach((value, index) => {
-    const next = parts[index + 1] ?? '';
-    const variable = VALUE_VARIABLES[value];
-    if (pending.endsWith("'") && next.startsWith("'")) {
-      terms.push(...(pending.length > 1 ? [pyString(pending.slice(0, -1))] : []), `lit(${variable})`);
-      pending = next.slice(1);
-    } else {
-      terms.push(...(pending === '' ? [] : [pyString(pending)]), `lit(${variable})[1:-1]`);
-      pending = next;
-    }
-  });
-  if (pending !== '') {
-    terms.push(pyString(pending));
-  }
-  return terms.join(' + ');
-}
-
-function signInCell(spec: NotebookSpec, entra: EntraSignIn): string[] {
+function signInCell(spec: LakeAttach, entra: EntraSignIn): string[] {
   const { storage } = spec;
   return [
     '# Microsoft Entra sign-in with a device code: the kernel cannot use the account of VS Code. Open the address that is',
@@ -577,19 +493,7 @@ function signInCell(spec: NotebookSpec, entra: EntraSignIn): string[] {
     '',
     `credential = DeviceCodeCredential(tenant_id=${optionalString(entra.tenant)})`,
     ...(entra.storage && storage !== undefined
-      ? [
-          `STORAGE_ACCESS_TOKEN = credential.get_token(${pyString(STORAGE_SCOPE)}).token`,
-          '',
-          '',
-          ...secretSqlLines(storage, notebookSecretName(spec.profile.id)),
-          '',
-          '',
-          'def refresh_storage_secret():',
-          '    """Replace the storage secret with a new token; DuckDB does not renew a token during a long session."""',
-          '    global STORAGE_ACCESS_TOKEN',
-          `    STORAGE_ACCESS_TOKEN = credential.get_token(${pyString(STORAGE_SCOPE)}).token`,
-          '    con.execute(storage_secret_sql())',
-        ]
+      ? storageSignInLines(storage, notebookSecretName(spec.profile.id))
       : []),
     ...(entra.postgres
       ? [
@@ -601,22 +505,14 @@ function signInCell(spec: NotebookSpec, entra: EntraSignIn): string[] {
   ];
 }
 
-function storageSecretsText({ storage, profile }: NotebookSpec): string {
+function storageSecretsText({ storage, profile }: LakeAttach): string {
   const entra = signsInWithEntra(profile)
     ? 'The PostgreSQL server takes a token of your Microsoft sign-in, which the sign-in cell asks for with a device code. '
     : '';
   if (storage === undefined) {
     return `${entra}S3 credentials come from \`AWS_ACCESS_KEY_ID\` and \`AWS_SECRET_ACCESS_KEY\`; a missing one is asked for when an S3 endpoint is configured. `;
   }
-  if (entraStorage(storage)) {
-    return `${entra}The storage is read with your Microsoft sign-in: the sign-in cell shows a device code to enter in the browser, and \`refresh_storage_secret()\` replaces the token, which is valid for about an hour. `;
-  }
-  const names = storedValueNames(storage).map((name) => `\`${VALUE_ENVIRONMENT[name]}\``);
-  return `${entra}${
-    names.length === 0
-      ? 'The storage needs no secret value here: it signs in with the credential chain or the certificate of this machine. '
-      : `The storage secrets come from the environment variables ${names.join(', ')}; a missing one is asked for in the configuration cell. `
-  }`;
+  return `${entra}${storageSecretText(storage)}`;
 }
 
 /** The region option of `aws rds generate-db-auth-token`, from the host of an RDS endpoint. */

@@ -6,15 +6,12 @@ import { formatUtc } from '../shell/model';
 import { reportPage } from '../shell/report-page';
 import { reportHeading } from '../shell/report-heading';
 import { scopeSchema } from '../shell/scope';
-import { DEFAULT_VIEW, OBJECT_COLUMNS, TABS, detailsNotes } from './model';
+import { DEFAULT_VIEW, TABS, detailsNotes, objectColumns } from './model';
 import type { DetailsData, DetailsView, TabId } from './model';
 import { isDetailsMessage } from './protocol';
 import type { DetailsAction } from './protocol';
 import { listChildren, rowKind } from './render';
 import { restoredChoices, savedState } from './state';
-
-const COLUMN_KEYS = OBJECT_COLUMNS.map(({ key }) => key);
-const COLUMN_LABELS = Object.fromEntries(OBJECT_COLUMNS.map(({ key, label }) => [key, label]));
 
 export const detailsPage = reportPage<DetailsData>('details', isDetailsMessage, ({ context, mount }) => {
   let data: DetailsData;
@@ -47,16 +44,19 @@ export const detailsPage = reportPage<DetailsData>('details', isDetailsMessage, 
   }
 
   function columnChoice(): HTMLElement {
+    const columns = objectColumns(data);
+    const keys = columns.map(({ key }) => key);
+    const labels = Object.fromEntries(columns.map(({ key, label }) => [key, label]));
     const choices = el('details', 'columns');
     choices.open = view.columns.length !== DEFAULT_VIEW.columns.length;
     choices.append(
       el('summary', undefined, 'Columns'),
       kindBoxes(
-        COLUMN_KEYS,
-        COLUMN_LABELS,
+        keys,
+        labels,
         () => new Set(view.columns),
         (next) => {
-          change({ columns: COLUMN_KEYS.filter((key) => next.has(key)) });
+          change({ columns: keys.filter((key) => next.has(key)) });
           drawList();
         },
       ),
@@ -67,7 +67,7 @@ export const detailsPage = reportPage<DetailsData>('details', isDetailsMessage, 
   function render(refocusTab = false): void {
     const header = pageHeader(context, {
       title: reportHeading('Details', scopeSchema(data.scope)),
-      subtitle: `Snapshot @${data.snapshot} · ${data.connection} · read ${formatUtc(data.readAt)}`,
+      subtitle: `${data.plain ? '' : `Snapshot @${data.snapshot} · `}${data.connection} · read ${formatUtc(data.readAt)}`,
       refresh: 'Read the details again at the snapshot that the tree shows',
       view: (): DetailsView => view,
       actions: [

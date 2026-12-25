@@ -1,8 +1,11 @@
 // How the stdio bridge finds the MCP server of its window: every window of the editor (one extension host each) writes
 // a small file with its URL, token and workspace folders into a folder of aantje's global storage, readable only by
-// the user; the bridge picks the window whose workspace holds its working directory.
+// the user; the bridge picks the window whose workspace holds its working directory, else the window whose extension host
+// started the Claude Code that started the bridge.
+import { execFile } from 'node:child_process';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
+import { promisify } from 'node:util';
 
 /** The folder of the window files, below the folder of the bridge. */
 export const WINDOWS_FOLDER = 'windows';
@@ -160,14 +163,77 @@ export function isWithin(folder: string, path: string, ignoreCase: boolean): boo
   return rest === '' || (!rest.startsWith('..') && !isAbsolute(rest));
 }
 
+/** How many processes above the bridge are asked for: Claude Code, a shell it may start servers with, the host. */
+const ANCESTORS = 6;
+
+const toPid = (text: string | undefined): number | undefined => {
+  const pid = Number(text?.trim());
+  return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+};
+
+const execFileAsync = promisify(execFile);
+
+async function run(file: string, args: readonly string[]): Promise<string> {
+  return (await execFileAsync(file, args, { timeout: 5000, windowsHide: true })).stdout;
+}
+
+/** The parent of a process on Linux. The name in parentheses may hold spaces and parentheses; the state and the parent follow the last one. */
+async function linuxParent(pid: number): Promise<number | undefined> {
+  const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
+  return toPid(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+}
+
+/**
+ * The processes above `pid`, nearest first: /proc on Linux, ps on macOS, one PowerShell run on Windows (about a second).
+ * What cannot be read ends the list; it is empty when nothing can.
+ */
+export async function ancestorsOf(pid: number, depth = ANCESTORS): Promise<number[]> {
+  const found: number[] = [];
+  try {
+    if (process.platform === 'win32') {
+      // The full path, so that no other powershell.exe on the PATH runs; the PID is a number, so the script is fixed.
+      const powershell = join(
+        process.env.SystemRoot ?? 'C:\\Windows',
+        'System32',
+        'WindowsPowerShell',
+        'v1.0',
+        'powershell.exe',
+      );
+      const script = `$p = ${pid}; $all = @(); for ($i = 0; $i -lt ${depth} -and $p; $i++) { $x = Get-CimInstance Win32_Process -Filter "ProcessId=$p"; if (-not $x) { break }; $p = $x.ParentProcessId; $all += $p }; $all -join ' '`;
+      const out = await run(powershell, ['-NoProfile', '-NonInteractive', '-Command', script]);
+      return out
+        .trim()
+        .split(/\s+/)
+        .map(toPid)
+        .filter((one): one is number => one !== undefined);
+    }
+    let current = pid;
+    for (let level = 0; level < depth; level++) {
+      const parent =
+        process.platform === 'linux'
+          ? await linuxParent(current)
+          : toPid(await run('ps', ['-o', 'ppid=', '-p', String(current)]));
+      if (parent === undefined) break;
+      found.push(parent);
+      current = parent;
+    }
+  } catch {
+    // What was read so far still counts.
+  }
+  return found;
+}
+
 /**
  * The window of the working directory: the one whose workspace holds it (the deepest folder wins when workspaces
- * nest), else the only window there is. Otherwise a message that says why none was chosen.
+ * nest), else the only window there is. When that leaves none or several, the window whose extension host is among the
+ * processes above the bridge (`ancestors`, nearest first): Claude Code in VS Code runs as a child of the extension host
+ * of its window, whose PID names the window file. Otherwise a message that says why none was chosen.
  */
 export function pickWindow(
   entries: readonly WindowEntry[],
   cwd: string,
   ignoreCase: boolean,
+  ancestors: readonly number[] = [],
 ): WindowEntry | string {
   if (entries.length === 0) {
     return 'aantje is not running in VS Code, or its MCP server is switched off (aantje.mcp.enabled).';
@@ -183,6 +249,11 @@ export function pickWindow(
   const matching = ranked.filter(({ depth }) => depth === best).map(({ entry }) => entry);
   if (matching.length === 1 && matching[0]) return matching[0];
   if (matching.length === 0 && entries.length === 1 && entries[0]) return entries[0];
+  const candidates = matching.length > 0 ? matching : entries;
+  for (const pid of ancestors) {
+    const own = candidates.find((entry) => entry.pid === pid);
+    if (own) return own;
+  }
   return matching.length > 1
     ? `${matching.length} VS Code windows have this folder open; close all but one, or start Claude Code in a folder of one window only.`
     : `No VS Code window with aantje has ${cwd} open; start Claude Code in a folder of the workspace.`;

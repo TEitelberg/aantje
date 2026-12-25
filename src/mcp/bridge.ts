@@ -4,7 +4,14 @@
 // (one per line on stdout). Node only: no VS Code API, no third-party code.
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { answeringEntries, pickWindow, processAlive, readWindowEntries, WINDOWS_FOLDER } from './discovery';
+import {
+  ancestorsOf,
+  answeringEntries,
+  pickWindow,
+  processAlive,
+  readWindowEntries,
+  WINDOWS_FOLDER,
+} from './discovery';
 import type { WindowEntry } from './discovery';
 
 type Id = string | number;
@@ -29,7 +36,12 @@ async function windowOf(): Promise<WindowEntry | string> {
     await readWindowEntries(join(__dirname, WINDOWS_FOLDER), processAlive),
     PROBE_MS,
   );
-  const picked = pickWindow(entries, process.cwd(), IGNORE_CASE);
+  let picked = pickWindow(entries, process.cwd(), IGNORE_CASE);
+  // Several windows and the folder does not decide: the window whose extension host started this Claude Code does. The
+  // system is asked only then, since on Windows it takes about a second.
+  if (typeof picked === 'string' && entries.length > 1) {
+    picked = pickWindow(entries, process.cwd(), IGNORE_CASE, await ancestorsOf(process.pid));
+  }
   if (typeof picked !== 'string') target = picked;
   return picked;
 }

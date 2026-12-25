@@ -7,6 +7,7 @@ import { secretsOf } from './errors';
 import type { Phase } from './errors';
 import { toGridValue } from './grid-values';
 import { withOpenLake } from './open-lake';
+import { withPlainConnection } from './plain-relation';
 import type { DataAccess, GridValue } from './types';
 
 /**
@@ -53,6 +54,23 @@ export async function withLakeSession<T>(
   signal: AbortSignal | undefined,
   use: (session: LakeSession) => Promise<T>,
 ): Promise<T> {
+  // A DuckDB database without DuckLake (#512): a connection of its shared database, which has no lake to attach.
+  if (access.plainDatabase) {
+    return withPlainConnection(
+      await access.plainDatabase(),
+      signal,
+      { cancelledText: 'Reading the database was cancelled.', activity: 'Reading the database' },
+      async (connection) => {
+        const { session, settle } = sessionOf(connection, access);
+        try {
+          return await use(session);
+        } finally {
+          await settle();
+        }
+      },
+      (cause) => (cause instanceof LakeFailure ? cause : lakeFailure(cause, 'query', access)),
+    );
+  }
   const newest = { ...access, snapshot: undefined };
   return withOpenLake({
     engine: await loadEngine(),

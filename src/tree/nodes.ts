@@ -3,9 +3,6 @@ import type { ColumnInfo, MacroInfo, SchemaInfo, SnapshotInfo, TableInfo, ViewIn
 import { isAwsLake, isAzureLake } from '../connections/profile';
 import type { ConnectionProfile } from '../connections/profile';
 import type { RelationColumn } from '../data/types';
-import { fileTypeOf } from '../files/kinds';
-import type { FileEntry } from '../files/listing';
-import type { IcebergRow } from '../iceberg/service';
 import type { TableMark } from '../optional/tree';
 import { markdownText, visibleLine as shown } from '../markdown';
 import type { Favorite, HistoryEntry, HistoryStatus } from '../sql/history';
@@ -15,8 +12,6 @@ import {
   connectionDescription,
   connectionTooltip,
   favoriteLabel,
-  fileRootTooltip,
-  fileTooltip,
   FAVORITES_TOOLTIP,
   FILES_TOOLTIP,
   macroDescription,
@@ -37,7 +32,7 @@ import {
   viewTooltip,
 } from './format';
 import type { TreeDetail } from './format';
-import type { ChangedTable, ConnectionNotice, ConnectionState, FilePlace, FolderRef, TreeNode } from './refs';
+import type { ChangedTable, ConnectionNotice, ConnectionState, FolderRef, IndexRef, TreeNode } from './refs';
 
 // Labels and descriptions from the catalog go through `shown`: no control or format character can reorder the tree.
 
@@ -90,6 +85,18 @@ const AWS_STATUS = {
   error: { contextValue: 'connection.error.aws' },
 } as const;
 
+// A DuckDB database without DuckLake (#512): its connection, schemas, tables and views end in `.plain`, so that the menus
+// offer only what does not need a DuckLake.
+const PLAIN_STATUS = {
+  disconnected: { contextValue: 'connection.disconnected.plain' },
+  connecting: { contextValue: 'connection.disconnected.plain' },
+  connected: { contextValue: 'connection.connected.plain' },
+  error: { contextValue: 'connection.error.plain' },
+} as const;
+
+/** What the context values of the tables and views of a connection say about it: an Azure DuckLake, or a database. */
+export type NodeFlavor = 'azure' | 'plain' | undefined;
+
 // Create Notebook cannot sign in to an Azure DuckLake: its tables and views have context values of their own, so that
 // the menus offer everything else there and leave Create Notebook out.
 const TABLE = { contextValue: 'table' } as const;
@@ -104,7 +111,7 @@ export const LINKED = '.linked';
  */
 export function linkedContext(contextValue: string, linked: boolean, marks: readonly string[] = []): string {
   // The kind of the node (`table`, `table.azure`) comes first; whatever followed it was a link or a mark.
-  const base = /^table(\.azure)?/.exec(contextValue)?.[0] ?? contextValue;
+  const base = /^table(\.(azure|plain))?/.exec(contextValue)?.[0] ?? contextValue;
   const words = [...new Set(marks)].toSorted().map((word) => `.${word}`);
   return `${base}${linked ? LINKED : ''}${words.join('')}`;
 }
@@ -165,13 +172,21 @@ export function decorateTableNode(
   else node.logo = logo;
   return true;
 }
-const AZURE_TABLE = { contextValue: 'table.azure' } as const;
+const FLAVORED_TABLE = {
+  azure: { contextValue: 'table.azure' },
+  plain: { contextValue: 'table.plain' },
+} as const;
 const VIEW = { contextValue: 'view' } as const;
-const AZURE_VIEW = { contextValue: 'view.azure' } as const;
+const FLAVORED_VIEW = {
+  azure: { contextValue: 'view.azure' },
+  plain: { contextValue: 'view.plain' },
+} as const;
 
 // The schema main has its own context value, so that its Script as DROP is shown disabled (`isMainSchema`).
-const SCHEMA = { contextValue: 'schema' } as const;
-const MAIN_SCHEMA = { contextValue: 'schema.main' } as const;
+const SCHEMAS = {
+  lake: { main: { contextValue: 'schema.main' }, other: { contextValue: 'schema' } },
+  plain: { main: { contextValue: 'schema.main.plain' }, other: { contextValue: 'schema.plain' } },
+} as const;
 
 // The context value names the folder kind: the Script as menu offers different entries per kind.
 const FOLDERS = {
@@ -181,6 +196,8 @@ const FOLDERS = {
   columns: { label: 'Columns', segment: 'columns', contextValue: 'folder.columns' },
   viewColumns: { label: 'Columns', segment: 'columns', contextValue: 'folder.viewColumns' },
   partitioning: { label: 'Partitioning', segment: 'partitioning', contextValue: 'folder.partitioning' },
+  constraints: { label: 'Constraints', segment: 'constraints', contextValue: 'folder.constraints' },
+  indexes: { label: 'Indexes', segment: 'indexes', contextValue: 'folder.indexes' },
   sortOrder: { label: 'Sort Order', segment: 'sortorder', contextValue: 'folder.sortOrder' },
   statistics: { label: 'Statistics', segment: 'statistics', contextValue: 'folder.statistics' },
   history: { label: 'History', segment: 'history', contextValue: 'folder.history' },
@@ -191,26 +208,8 @@ const FOLDERS = {
   mcpHistory: { label: 'MCP Query History', segment: 'mcp', contextValue: 'folder.mcpHistory' },
   files: { label: 'Files', segment: 'files', contextValue: 'folder.files' },
   iceberg: { label: 'Iceberg', segment: 'iceberg', contextValue: 'folder.iceberg' },
+  attached: { label: 'Attached Databases', segment: 'attached', contextValue: 'folder.attached' },
 } as const;
-
-// The nodes below Files: a file that DuckDB reads with a table function of its own gets the import scripts.
-const FILE_NODES = {
-  root: { icon: 'root-folder', contextValue: 'fileRoot' },
-  folder: { icon: 'folder', contextValue: 'fileFolder' },
-  file: { icon: 'file', contextValue: 'file' },
-  importable: { icon: 'file', contextValue: 'file.importable' },
-  parquet: { icon: 'file', contextValue: 'file.importable.parquet' },
-} as const;
-
-// A Parquet file can also be inspected.
-const fileNodeKind = (name: string): (typeof FILE_NODES)['file' | 'importable' | 'parquet'] => {
-  const kind = fileTypeOf(name)?.kind;
-  return kind === undefined
-    ? FILE_NODES.file
-    : kind === 'parquet'
-      ? FILE_NODES.parquet
-      : FILE_NODES.importable;
-};
 
 // A failed and a cancelled statement have icons of their own.
 const QUERY_ICONS: Readonly<Record<HistoryStatus, string>> = {
@@ -276,6 +275,7 @@ export function connectionPresentation(
     ...(notice !== undefined && state.status !== 'connecting' ? NOTICED : {}),
     ...(isAzureLake(profile) ? AZURE_STATUS[state.status] : {}),
     ...(isAwsLake(profile) ? AWS_STATUS[state.status] : {}),
+    ...(profile.kind === 'plain' ? PLAIN_STATUS[state.status] : {}),
     hasChildren: expandable,
   };
   // The icon of the status and of a notice has a glyph with a padlock; the node updates in place, so a profile that is
@@ -298,43 +298,17 @@ export function lakeFolderNode(path: string): TreeNode {
   };
 }
 
-export function schemaNode(parent: TreeNode, schema: SchemaInfo): TreeNode {
+/** `plain`: the schema of a DuckDB database without DuckLake, whose context value ends in `.plain`. */
+export function schemaNode(parent: TreeNode, schema: SchemaInfo, plain = false): TreeNode {
   return {
     id: schemaNodeId(parent.id, schema.id),
     ref: { kind: 'schema', connectionId: parent.ref.connectionId, schema },
     label: shown(schema.name),
     tooltip: schemaTooltip(schema),
     icon: 'symbol-namespace',
-    ...(isMainSchema(schema.name) ? MAIN_SCHEMA : SCHEMA),
+    ...SCHEMAS[plain ? 'plain' : 'lake'][isMainSchema(schema.name) ? 'main' : 'other'],
     hasChildren: true,
   };
-}
-
-/** What a row of an Iceberg sync shows: the icon is green when the copy has the state of the lake, red when not. */
-export function applyIcebergRow(
-  node: TreeNode,
-  row: Pick<IcebergRow, 'name' | 'color' | 'description' | 'tooltip'>,
-): void {
-  node.label = row.name;
-  node.description = row.description;
-  node.tooltip = row.tooltip;
-  node.iconColor = row.color === 'green' ? 'charts.green' : row.color === 'red' ? 'charts.red' : undefined;
-}
-
-/** The row of a target that the lake was copied to; its click opens the Iceberg report. */
-export function icebergNode(parent: TreeNode, row: IcebergRow): TreeNode {
-  const node: TreeNode = {
-    id: `${folderId(parent.id, 'iceberg')}-${row.targetId}`,
-    ref: { kind: 'folder', connectionId: parent.ref.connectionId, folder: 'iceberg', targetId: row.targetId },
-    label: row.name,
-    icon: 'database',
-    logo: 'iceberg-row',
-    contextValue: FOLDERS.iceberg.contextValue,
-    command: { id: 'aantje.showIcebergReport', title: 'Iceberg Report' },
-    hasChildren: false,
-  };
-  applyIcebergRow(node, row);
-  return node;
 }
 
 export function folderNode(parent: TreeNode, folder: FolderRef): TreeNode {
@@ -344,7 +318,7 @@ export function folderNode(parent: TreeNode, folder: FolderRef): TreeNode {
     ref: { kind: 'folder', connectionId: parent.ref.connectionId, ...folder },
     label,
     ...folderPresentation(folder),
-    icon: 'folder',
+    icon: folder.folder === 'queryHistory' || folder.folder === 'mcpHistory' ? 'aantje-history' : 'folder',
     contextValue,
     ...(folder.folder === 'statistics' && {
       icon: 'graph',
@@ -376,6 +350,8 @@ function folderPresentation(folder: FolderRef): Pick<TreeNode, 'description' | '
       return { tooltip: FILES_TOOLTIP, hasChildren: true };
     case 'iceberg':
       return { hasChildren: false };
+    case 'attached':
+      return { hasChildren: true };
     case 'statistics':
     case 'history':
       return { hasChildren: false };
@@ -385,19 +361,26 @@ function folderPresentation(folder: FolderRef): Pick<TreeNode, 'description' | '
     case 'columns':
     case 'tags':
     case 'viewColumns':
+    case 'constraints':
+    case 'indexes':
       return { hasChildren: true };
   }
 }
 
-/** `azure`: the connection is an Azure DuckLake. */
-export function tableNode(parent: TreeNode, schema: SchemaInfo, table: TableInfo, azure = false): TreeNode {
+/** `flavor`: the connection is an Azure DuckLake or a DuckDB database without DuckLake. */
+export function tableNode(
+  parent: TreeNode,
+  schema: SchemaInfo,
+  table: TableInfo,
+  flavor?: NodeFlavor,
+): TreeNode {
   return {
     id: tableNodeId(parent.id, table.id),
     ref: { kind: 'table', connectionId: parent.ref.connectionId, schema, table },
     label: shown(table.name),
     tooltip: tableTooltip(schema, table),
     icon: 'table',
-    ...(azure ? AZURE_TABLE : TABLE),
+    ...(flavor ? FLAVORED_TABLE[flavor] : TABLE),
     hasChildren: true,
   };
 }
@@ -425,6 +408,16 @@ export function snapshotNode(parent: TreeNode, snapshot: SnapshotInfo): TreeNode
     icon: 'git-commit',
     contextValue: 'snapshot',
     hasChildren: true,
+  };
+}
+
+/** An index of a table of a DuckDB database without DuckLake: a detail with scripts (#553). */
+export function indexNode(parent: TreeNode, key: string, detail: TreeDetail, index: IndexRef): TreeNode {
+  const node = detailNode(parent, key, detail);
+  return {
+    ...node,
+    ref: { kind: 'detail', connectionId: node.ref.connectionId, index },
+    contextValue: 'detail.index',
   };
 }
 
@@ -459,7 +452,7 @@ export function viewNode(
   schema: SchemaInfo,
   view: ViewInfo,
   expandable: boolean,
-  azure = false,
+  flavor?: NodeFlavor,
 ): TreeNode {
   return {
     id: viewNodeId(parent.id, view.id),
@@ -467,7 +460,7 @@ export function viewNode(
     label: shown(view.name),
     tooltip: viewTooltip(schema, view),
     icon: 'eye',
-    ...(azure ? AZURE_VIEW : VIEW),
+    ...(flavor ? FLAVORED_VIEW[flavor] : VIEW),
     hasChildren: expandable,
   };
 }
@@ -580,50 +573,6 @@ export function favoriteNodes(parent: TreeNode, favorites: readonly Favorite[], 
     command: OPEN_QUERY,
     hasChildren: false,
   }));
-}
-
-/** A root of the Files folder; its label is the path, shown as text. */
-export function fileRootNode(parent: TreeNode, place: FilePlace, index: number): TreeNode {
-  return {
-    id: `${parent.id}/r${index}`,
-    ref: { kind: 'fileFolder', connectionId: parent.ref.connectionId, place },
-    label: shown(place.root),
-    tooltip: fileRootTooltip(place.root, place.problem),
-    ...FILE_NODES.root,
-    hasChildren: true,
-  };
-}
-
-/**
- * A folder or a file of a level below a root. The name is data of whoever writes to the storage: the label shows it
- * as text, and the id encodes it, so that a folder and a file of the same name (possible on an object store) differ.
- */
-export function fileEntryNode(parent: TreeNode, place: FilePlace, entry: FileEntry): TreeNode {
-  const { connectionId } = parent.ref;
-  const name = encodeURIComponent(entry.name);
-  if (entry.folder) {
-    return {
-      id: `${parent.id}/d${name}`,
-      ref: {
-        kind: 'fileFolder',
-        connectionId,
-        place: { root: place.root, path: entry.path, context: place.context },
-      },
-      label: shown(entry.name),
-      tooltip: fileTooltip(entry),
-      ...FILE_NODES.folder,
-      hasChildren: true,
-    };
-  }
-  return {
-    id: `${parent.id}/f${name}`,
-    ref: { kind: 'file', connectionId, root: place.root, entry },
-    // Size and last change are in the tooltip only: after the name they crowd the level.
-    label: shown(entry.name),
-    tooltip: fileTooltip(entry),
-    ...fileNodeKind(entry.name),
-    hasChildren: false,
-  };
 }
 
 /** What a module says of a node of its own (#173). */

@@ -32,6 +32,8 @@ export interface RenameScriptInput {
   readonly snapshot: SnapshotId;
   /** The snapshot that the tree shows, when it is pinned to another. */
   readonly pinned: SnapshotId | undefined;
+  /** A DuckDB database without DuckLake (#512): no snapshot to name, and its own name instead of `lake`. */
+  readonly plain?: boolean;
   readonly plan: RenamePlan;
   readonly nodes: readonly DependencyNode[];
   readonly syncs: readonly IcebergSync[];
@@ -110,9 +112,17 @@ function header(input: RenameScriptInput): string[] {
     ({ node, from, to, star }) =>
       `--   ${commentName(nodes[node]?.schema ?? '', nodes[node]?.name ?? '', from)} is now ${commentName(to)}${star ? ' (the view selects *; its SQL stays as it is)' : ''}.`,
   );
+  const lines = input.plain
+    ? [
+        `-- Rename ${what(input.renamed)} to ${commentName(input.name)}, with the views and macros that name it. Nothing has run: read the statements, then run them in a read/write SQL session.`,
+        '-- One transaction: the rename and the changed views and macros are committed together. The names have no catalog prefix: run the script where the database is the default catalog.',
+      ]
+    : [
+        `-- Rename ${what(input.renamed)} to ${commentName(input.name)}, with the views and macros that name it, at snapshot ${input.snapshot}. Nothing has run: read the statements, then run them in a read/write SQL session.`,
+        '-- One transaction: the rename and the changed views and macros are one snapshot. The names have no catalog prefix: run the script where the lake is the default catalog (USE lake;).',
+      ];
   return [
-    `-- Rename ${what(input.renamed)} to ${commentName(input.name)}, with the views and macros that name it, at snapshot ${input.snapshot}. Nothing has run: read the statements, then run them in a read/write SQL session.`,
-    '-- One transaction: the rename and the changed views and macros are one snapshot. The names have no catalog prefix: run the script where the lake is the default catalog (USE lake;).',
+    ...lines,
     ...(input.pinned === undefined
       ? []
       : [

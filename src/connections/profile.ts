@@ -15,7 +15,10 @@ import type { AzureAccountRef, StorageConfig } from '../storage/config';
 
 export type AzureAuthMode = 'password' | 'entra';
 
-export type ConnectionKind = 'postgres' | 'sqlite' | 'duckdb' | 'quack';
+export type ConnectionKind = 'postgres' | 'sqlite' | 'duckdb' | 'quack' | 'plain';
+
+/** The kinds whose connection is a DuckLake catalog; `plain` is a DuckDB database without one (#512). */
+export type LakeKind = Exclude<ConnectionKind, 'plain'>;
 
 interface ProfileBase {
   /** Stable; the password secret is stored under it. The setting may omit it (see `parseProfiles`). */
@@ -82,7 +85,42 @@ export interface QuackProfile extends ProfileBase {
   readonly readOnly?: never;
 }
 
-export type ConnectionProfile = PostgresProfile | FileProfile | QuackProfile;
+/**
+ * A DuckDB database without DuckLake (#512): the database file at `path`, or a database in memory without it. The
+ * tree, the SQL editors and the MCP tools of the connection share one DuckDB of it (`src/plain/`), so `readOnly`
+ * holds for all of them and does not apply to a database in memory. `fileRoots` are the folders of its Files folder.
+ */
+export interface PlainProfile extends ProfileBase {
+  readonly kind: 'plain';
+  /** The DuckDB database file; absent for a database in memory. */
+  readonly path?: string;
+  /** Where the files of `fileRoots` live and how to sign in there, when they are not on this machine. */
+  readonly storage?: StorageConfig;
+  /** The folders of the Files folder; without them the connection has no Files folder. */
+  readonly fileRoots?: readonly string[];
+}
+
+/** A profile whose connection is a DuckLake catalog. */
+export type LakeProfile = PostgresProfile | FileProfile | QuackProfile;
+
+export type ConnectionProfile = LakeProfile | PlainProfile;
+
+/** Whether the profile is a DuckDB database without DuckLake (#512). */
+export function isPlain(profile: Pick<ConnectionProfile, 'kind'>): profile is PlainProfile {
+  return profile.kind === 'plain';
+}
+
+/** Whether the profile is a DuckLake catalog: every kind but `plain`. */
+export function isLake<P extends Pick<ConnectionProfile, 'kind'>>(
+  profile: P,
+): profile is Exclude<P, PlainProfile> {
+  return profile.kind !== 'plain';
+}
+
+/** Whether the profile is a DuckDB database in memory: `plain` without a path. */
+export function isInMemory(profile: Pick<ConnectionProfile, 'kind'> & { readonly path?: string }): boolean {
+  return profile.kind === 'plain' && profile.path === undefined;
+}
 
 /** Whether the profile keeps a secret in the secret storage: the password of PostgreSQL, the token of Quack. */
 export function usesSecret(profile: ConnectionProfile): profile is PostgresProfile | QuackProfile {
@@ -173,7 +211,9 @@ export function connectionTarget(profile: ConnectionProfile): string {
       return JSON.stringify([profile.host, profile.port, profile.database, profile.user]);
     case 'quack':
       return JSON.stringify([profile.host, profile.port]);
-    default:
+    case 'sqlite':
+    case 'duckdb':
+    case 'plain':
       return '';
   }
 }
@@ -226,7 +266,10 @@ export function defaultSsl(host: string): boolean {
 }
 
 type Details =
-  Omit<PostgresProfile, 'id' | 'name'> | Omit<FileProfile, 'id' | 'name'> | Omit<QuackProfile, 'id' | 'name'>;
+  | Omit<PostgresProfile, 'id' | 'name'>
+  | Omit<FileProfile, 'id' | 'name'>
+  | Omit<QuackProfile, 'id' | 'name'>
+  | Omit<PlainProfile, 'id' | 'name'>;
 
 interface ParsedEntry {
   readonly profile?: ConnectionProfile;
@@ -348,6 +391,10 @@ export function toSettingEntry(profile: ConnectionProfile): Record<string, unkno
   }
   const storage = profile.storage === undefined ? {} : { storage: storageSettingEntry(profile.storage) };
   const fileRoots = profile.fileRoots === undefined ? {} : { fileRoots: [...profile.fileRoots] };
+  if (profile.kind === 'plain') {
+    const path = profile.path === undefined ? {} : { path: profile.path };
+    return { id, name, kind, ...path, ...storage, ...fileRoots, ...readOnly, ...marks };
+  }
   if (profile.kind !== 'postgres') {
     return { id, name, kind, path: profile.path, ...storage, ...fileRoots, ...readOnly, ...marks };
   }
@@ -417,22 +464,28 @@ export function validateStorageAccount(value: string): string | undefined {
 /** An optional Entra tenant: empty, or its ID. */
 export const validateTenant = validateTenantId;
 
+/** The path of the database file of a `plain` profile, checked as `validatePath`. */
+export const validateDatabasePath = (value: string): string | undefined =>
+  validateFilePath('database file', 'data.duckdb', value);
+
 /** The path of the catalog file of a SQLite or DuckDB profile; `kind` names the file of the example in a message. */
 export function validatePath(kind: FileProfile['kind']): (value: string) => string | undefined {
   const file = kind === 'sqlite' ? 'lake.sqlite' : 'lake.duckdb';
-  return (value) => {
-    const path = value.trim();
-    // Windows "Copy as path" wraps the path in quotes, which no file name can contain.
-    if (/^(".*"|'.*')$/.test(path)) {
-      return 'Remove the quotes around the path.';
-    }
-    // A trailing separator names a folder. DuckDB would drop it and create a file of that name, with the data path
-    // proposed next to it inside that file (#197).
-    if (/[\\/]$/.test(path)) {
-      return `This is the path of a folder. Give the path of the catalog file in it, such as ${path}${file}.`;
-    }
-    return validateRequired('Path')(path);
-  };
+  return (value) => validateFilePath('catalog file', file, value);
+}
+
+function validateFilePath(noun: string, file: string, value: string): string | undefined {
+  const path = value.trim();
+  // Windows "Copy as path" wraps the path in quotes, which no file name can contain.
+  if (/^(".*"|'.*')$/.test(path)) {
+    return 'Remove the quotes around the path.';
+  }
+  // A trailing separator names a folder. DuckDB would drop it and create a file of that name, with the data path
+  // proposed next to it inside that file (#197).
+  if (/[\\/]$/.test(path)) {
+    return `This is the path of a folder. Give the path of the ${noun} in it, such as ${path}${file}.`;
+  }
+  return validateRequired('Path')(path);
 }
 
 /**
@@ -475,6 +528,9 @@ function parseEntry(
       '"readOnly" does not apply to "quack": a Quack server has no file lock to avoid, and what the token may do is decided by the server.',
     );
   }
+  if (details.kind === 'plain' && details.path === undefined && entry.readOnly === true) {
+    throw invalid('"readOnly" needs a "path": a DuckDB database in memory is empty until you write to it.');
+  }
   const readOnly = entry.readOnly === undefined ? {} : { readOnly: parseReadOnly(entry.readOnly) };
   const marks = { ...parseFolder(entry.folder), ...parseEnvironment(entry.environment) };
   // Derived last: an entry rejected above must not use up a slug.
@@ -494,6 +550,14 @@ function parseDetails(entry: Record<string, unknown>): Details {
       ...fileRootsOf(entry),
     };
   }
+  if (kind === 'plain') {
+    return {
+      kind,
+      ...(entry.path === undefined ? {} : { path: text(entry, 'path', validateDatabasePath) }),
+      ...(entry.storage === undefined ? {} : { storage: parseStorage(entry.storage) }),
+      ...fileRootsOf(entry),
+    };
+  }
   if (kind === 'quack') {
     if (entry.storage !== undefined) {
       throw invalid('"storage" does not apply to "quack": the Quack server reads the data files.');
@@ -504,7 +568,7 @@ function parseDetails(entry: Record<string, unknown>): Details {
     return parseQuack(entry);
   }
   if (kind !== 'postgres') {
-    throw invalid('"kind" must be "postgres", "sqlite", "duckdb" or "quack".');
+    throw invalid('"kind" must be "postgres", "sqlite", "duckdb", "quack" or "plain".');
   }
   if (entry.storage !== undefined && entry.azureAccount !== undefined) {
     throw invalid('"storage" replaces "azureAccount": use one of them.');

@@ -1,4 +1,4 @@
-import { userMessageOf } from '../errors';
+import { isAantjeError, userMessageOf } from '../errors';
 import { validateAwsProfile } from '../storage/config';
 import type { StorageValues } from '../storage/config';
 import { environmentSteps } from './environment';
@@ -21,6 +21,7 @@ import {
 } from './profile';
 import { dataPathReader, storageSteps, storageValuesOf } from './storage-steps';
 import type { ConnectionStore } from './store';
+import { testedText } from './test';
 import type { TestedConnection } from './test';
 import {
   initialAnswers,
@@ -29,7 +30,11 @@ import {
   toProfile,
   typedPasswordOf,
 } from './wizard-answers';
-import type { Answers, Field, SignInMode } from './wizard-answers';
+import type { Answers, SignInMode } from './wizard-answers';
+import { AS_PLAIN, askDucklakeInside, offerNewDatabase, plainSteps, remoteRootOf } from './wizard-plain';
+import type { NewDatabase } from './wizard-plain';
+import { DISCARD, EDIT_SETTINGS } from './wizard-step';
+import type { Step } from './wizard-step';
 
 type FileProfile = Extract<ConnectionProfile, { kind: 'sqlite' | 'duckdb' }>;
 
@@ -57,25 +62,17 @@ export interface WizardDeps {
     exists(path: string): Promise<boolean>;
     create(profile: FileProfile, dataPath: string, storageValues?: StorageValues): Promise<void>;
   };
+  /**
+   * Creates a DuckDB database without DuckLake in a file that does not exist yet (#512). Without it the wizard never
+   * offers to.
+   */
+  readonly newDatabase?: NewDatabase;
   /** Called after a save that stored new sign-in values of the storage, so that open sessions pick them up. */
   readonly storageSecretsChanged?: (profile: ConnectionProfile) => void | Promise<void>;
   /** The SHA-256 fingerprint of the certificate that a TLS server presents, read without checking it. */
   certificateFingerprint(host: string, port: number): Promise<string>;
   /** The sign-in name of the Microsoft account of the editor, the Entra user on PostgreSQL; signs in if needed. */
   readonly entraUser?: (tenant: string | undefined) => Promise<string>;
-}
-
-interface Step {
-  readonly field: Field;
-  /** What the input asks; a function when the words depend on the earlier answers. */
-  readonly prompt: string | ((answers: Answers) => string);
-  readonly validate?: (value: string) => string | undefined;
-  readonly password?: boolean;
-  readonly choices?: readonly PickItem<string>[];
-  /** Asks in its own way instead of an input or a pick; undefined cancels the flow. */
-  readonly ask?: (heading: string, answers: Answers) => Promise<string | undefined>;
-  /** The step does not apply to these answers and is not asked. */
-  readonly skip?: (answers: Answers) => boolean;
 }
 
 const KIND_ITEMS: readonly PickItem<ConnectionKind>[] = [
@@ -86,6 +83,11 @@ const KIND_ITEMS: readonly PickItem<ConnectionKind>[] = [
     label: 'DuckDB + Quack',
     description: 'Catalog served by a DuckDB server over the Quack protocol',
     value: 'quack',
+  },
+  {
+    label: 'DuckDB (without DuckLake)',
+    description: 'A DuckDB database file, or one in memory, and folders whose files it reads in place',
+    value: 'plain',
   },
 ];
 
@@ -122,27 +124,20 @@ const SAVE_ANYWAY: PickItem<'save'> = {
   description: 'Keep the connection although the test failed',
   value: 'save',
 };
-const DISCARD: PickItem<'cancel'> = {
-  label: 'Cancel',
-  description: 'Discard the connection',
-  value: 'cancel',
-};
-
 /** What to do after a failed connection test: keep the connection, or discard it. */
 export const SAVE_OR_DISCARD: readonly PickItem<'save' | 'cancel'>[] = [SAVE_ANYWAY, DISCARD];
 
-const AFTER_FAILURE: readonly PickItem<'save' | 'edit' | 'cancel'>[] = [
-  SAVE_ANYWAY,
-  { label: 'Edit settings', description: 'Go back and change the values', value: 'edit' },
-  DISCARD,
-];
+const AFTER_FAILURE: readonly PickItem<'save' | 'edit' | 'cancel'>[] = [SAVE_ANYWAY, EDIT_SETTINGS, DISCARD];
 
 /** Asks for the kind and the connection details, tests the connection and saves it. Undefined when cancelled. */
 export async function addConnectionFlow(
   ui: WizardUi,
   deps: WizardDeps,
 ): Promise<ConnectionProfile | undefined> {
-  const kind = await ui.pick('Add Connection: where is the DuckLake metadata stored?', KIND_ITEMS);
+  const kind = await ui.pick(
+    'Add Connection: where is the DuckLake metadata stored, or is it a DuckDB database without DuckLake?',
+    KIND_ITEMS,
+  );
   return kind === undefined ? undefined : configure(ui, deps, kind);
 }
 
@@ -163,7 +158,7 @@ export async function removeConnectionFlow(
 ): Promise<boolean> {
   const confirmed = await ui.confirm(
     // A file connection keeps no secret, so its question names none.
-    `Remove the connection "${profile.name}"? ${usesSecret(profile) ? `A stored ${secretLabel(profile)} is deleted too; the` : 'The'} catalog itself is not touched.`,
+    `Remove the connection "${profile.name}"? ${usesSecret(profile) ? `A stored ${secretLabel(profile)} is deleted too; the` : 'The'} ${profile.kind === 'plain' ? 'database' : 'catalog'} itself is not touched.`,
     'Remove',
   );
   if (confirmed) {
@@ -175,15 +170,21 @@ export async function removeConnectionFlow(
 async function configure(
   ui: WizardUi,
   deps: WizardDeps,
-  kind: ConnectionKind,
+  firstKind: ConnectionKind,
   existing?: ConnectionProfile,
 ): Promise<ConnectionProfile | undefined> {
+  // The test can turn a DuckDB connection into a DuckDB database without DuckLake, and back (#512).
+  let kind = firstKind;
   const answers = initialAnswers(kind, existing);
-  const steps = stepsFor(kind, existing, ui, deps, () => dataPath());
+  let steps = stepsFor(kind, existing, ui, deps, () => dataPath(), answers);
   // A writable session locks a DuckDB file exclusively, so a new DuckDB connection starts read-only.
   if (!existing && kind === 'duckdb') {
     answers.readOnly = 'yes';
   }
+  const switchTo = (next: ConnectionKind): void => {
+    kind = next;
+    steps = stepsFor(kind, existing, ui, deps, () => dataPath(), answers);
+  };
   const ssl = { asked: existing !== undefined };
   const title = existing ? `Edit Connection "${existing.name}"` : 'Add Connection';
 
@@ -213,9 +214,16 @@ async function configure(
     const password = await passwordOf(profile);
     // The typed sign-in values of the storage are not stored before the connection is saved; the test gets them.
     const { storageValues, stored } = await typedStorageValues(deps, profile, existing, answers);
-    const created = await offerNewLake(ui, deps, profile, storageValues);
+    const created =
+      profile.kind === 'plain'
+        ? await offerNewDatabase(ui, deps.newDatabase, profile)
+        : await offerNewLake(ui, deps, profile, storageValues);
     const tested =
       created === 'ok' ? await testOrChoose(ui, deps, profile, password, storageValues ?? stored) : created;
+    if (tested === 'plain' || tested === 'duckdb') {
+      switchTo(tested);
+      continue;
+    }
     if (tested === 'edit') {
       continue;
     }
@@ -229,10 +237,7 @@ async function configure(
       await deps.storageSecretsChanged?.(profile);
     }
     if (tested !== 'save') {
-      const storage = tested.storage === 'reachable' ? ' The storage is reachable.' : '';
-      ui.info(
-        `Saved connection "${profile.name}". DuckLake spec version ${tested.specVersion}, latest snapshot ${tested.latestSnapshot}.${storage}`,
-      );
+      ui.info(`Saved connection "${profile.name}". ${testedText(tested)}`);
     }
     return profile;
   }
@@ -245,15 +250,27 @@ async function testOrChoose(
   profile: ConnectionProfile,
   password: string | undefined,
   storageValues: StorageValues | undefined,
-): Promise<TestedConnection | 'save' | 'edit' | 'cancel'> {
+): Promise<TestedConnection | 'save' | 'edit' | 'cancel' | 'plain' | 'duckdb'> {
+  let tested: TestedConnection;
   try {
-    return await ui.withProgress(`Testing connection "${profile.name}"...`, () =>
+    tested = await ui.withProgress(`Testing connection "${profile.name}"...`, () =>
       deps.testConnection(profile, password, storageValues),
     );
   } catch (error) {
     ui.error(`Connection test failed: ${userMessageOf(error)}`);
-    return (await ui.pick('The connection test failed', AFTER_FAILURE)) ?? 'cancel';
+    const notALake = profile.kind === 'duckdb' && isAantjeError(error) && error.code === 'NOT_A_DUCKLAKE';
+    return (
+      (await ui.pick(
+        'The connection test failed',
+        notALake ? [AS_PLAIN, ...AFTER_FAILURE] : AFTER_FAILURE,
+      )) ?? 'cancel'
+    );
   }
+  if (tested.contents?.ducklake !== true) {
+    return tested;
+  }
+  const choice = await askDucklakeInside(ui);
+  return choice === 'keep' ? tested : choice;
 }
 
 const NEW_LAKE_ITEMS: readonly PickItem<'create' | 'edit' | 'cancel'>[] = [
@@ -381,12 +398,16 @@ function stepsFor(
   ui: WizardUi,
   deps: WizardDeps,
   dataPath: () => Promise<string | null | undefined>,
+  answered: Answers,
 ): Step[] {
   const name: Step = {
     field: 'name',
     prompt: 'Name shown in the explorer',
     validate: nameValidator(deps.store.list(), existing?.id),
   };
+  if (kind === 'plain') {
+    return plainStepsOf(name, existing, ui, deps, answered);
+  }
   if (kind === 'quack') {
     return [
       name,
@@ -526,6 +547,7 @@ function storageStepsOf(
   ui: WizardUi,
   deps: WizardDeps,
   dataPath: () => Promise<string | null | undefined>,
+  holds: 'lake' | 'folders' = 'lake',
 ): Step[] {
   return storageSteps({
     ui,
@@ -533,6 +555,22 @@ function storageStepsOf(
     existingId: existing?.id,
     dataPath,
     hasStorage: existing !== undefined && effectiveStorage(existing) !== undefined,
+    holds,
+  });
+}
+
+// The storage of a DuckDB database is for its first folder that is not local.
+function plainStepsOf(
+  name: Step,
+  existing: ConnectionProfile | undefined,
+  ui: WizardUi,
+  deps: WizardDeps,
+  answered: Answers,
+): Step[] {
+  const dataPath = () => Promise.resolve(remoteRootOf(answered) ?? null);
+  return plainSteps(name, existing, existing !== undefined && effectiveStorage(existing) !== undefined, {
+    storage: storageStepsOf(existing, ui, deps, dataPath, 'folders'),
+    environment: environmentSteps(ui),
   });
 }
 

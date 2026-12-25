@@ -39,14 +39,20 @@ export class ConnectionStore {
     this.storage = new StorageSecretStore(secrets, registerSecret);
   }
 
-  /** The profiles of the setting; the path of a SQLite or DuckDB catalog with a leading `~` is in the home folder. */
+  /** The profiles of the setting; the path of a SQLite or DuckDB file with a leading `~` is in the home folder. */
   list(): ConnectionProfile[] {
     const home = homedir();
-    return this.parse(this.settings.read()).profiles.map((profile) =>
-      profile.kind === 'sqlite' || profile.kind === 'duckdb'
-        ? { ...profile, path: expandHome(profile.path, home) }
-        : profile,
-    );
+    return this.parse(this.settings.read()).profiles.map((profile) => {
+      switch (profile.kind) {
+        case 'sqlite':
+        case 'duckdb':
+          return { ...profile, path: expandHome(profile.path, home) };
+        case 'plain':
+          return profile.path === undefined ? profile : { ...profile, path: expandHome(profile.path, home) };
+        default:
+          return profile;
+      }
+    });
   }
 
   problems(): string[] {

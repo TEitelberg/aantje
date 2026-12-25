@@ -28,6 +28,7 @@ import { setStorageSignInFlow } from './storage-sign-in';
 import type { IcebergCopies } from '../iceberg/records';
 import type { ConnectionStore } from './store';
 import { successText, testCatalogAndStorage } from './test';
+import type { PlainDatabases } from '../plain/registry';
 import { addConnectionFlow, editConnectionFlow, removeConnectionFlow } from './wizard';
 import type { WizardDeps } from './wizard';
 
@@ -37,6 +38,8 @@ interface ConnectionCommandEnv {
   readonly view: vscode.TreeView<TreeNode>;
   readonly logger: Logger;
   readonly connect: ConnectDeps;
+  /** The DuckDB databases of the connections without DuckLake: Add Connection creates the file of a new one in it. */
+  readonly plainDatabases: Pick<PlainDatabases, 'borrow' | 'peek'>;
   /** The access the engine uses to test the storage; the typed password and sign-in values are not stored yet. */
   readonly testAccess: (
     profile: ConnectionProfile,
@@ -65,47 +68,8 @@ export function registerConnectionCommands(env: ConnectionCommandEnv): vscode.Di
   // The wizard shows a failure and goes on, so nothing above it logs it; a message that points to the output channel
   // needs an entry there.
   const logged = <T>(what: string, run: () => Promise<T>): Promise<T> => logFailure(env.logger, what, run);
-  const wizard: WizardDeps = {
-    store,
-    certificateFingerprint: (host, port) =>
-      logged(`Reading the TLS certificate of ${host}:${port}`, () => certificateFingerprint(host, port)),
-    entraUser: (tenant) => logged('Signing in with the Microsoft account', () => env.entraUser(tenant)),
-    testConnection: (profile, password, storageValues) =>
-      logged(`Testing the connection "${profile.name}"`, () =>
-        testCatalogAndStorage({
-          open: () => openForTest(profile, password, env.connect),
-          access: () => env.testAccess(profile, password, storageValues),
-          storage: profile.kind !== 'quack',
-        }),
-      ),
-    dataPathOf: async (profile, password) => {
-      const { reader } = await openForTest(profile, password, env.connect);
-      try {
-        return globalValue(await reader.metadata(), 'data_path');
-      } finally {
-        await reader.close();
-      }
-    },
-    storageSecretsChanged: (profile) => env.editors.closeSessionsOf(profile.id),
-    fileLake: {
-      exists: (path) =>
-        stat(path).then(
-          () => true,
-          () => false,
-        ),
-      create: async (profile, dataPath, storageValues) => {
-        // SQLite and DuckDB make the file, not the folder it is in.
-        await mkdir(dirname(profile.path), { recursive: true });
-        await logged(`Creating a DuckLake for the connection "${profile.name}"`, async () =>
-          attachNewLake(await env.testAccess(profile, undefined, storageValues), dataPath, {
-            sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-            report: () => undefined,
-            log: env.logger,
-          }),
-        );
-      },
-    },
-  };
+  const wizard = wizardDeps(env, logged);
+  const mayDiscard = discardCheck(env, ui);
 
   return [
     register('aantje.addConnection', async () => {
@@ -162,7 +126,11 @@ export function registerConnectionCommands(env: ConnectionCommandEnv): vscode.Di
       try {
         const tested = await ui.withProgress(`Testing connection "${profile.name}"...`, () =>
           testCatalogAndStorage({
-            open: () => openWithPassword(profile, env.connect),
+            // A database without DuckLake is tested on its own DuckDB unless it is connected (#512).
+            open: () =>
+              profile.kind === 'plain'
+                ? openForTest(profile, undefined, env.connect)
+                : openWithPassword(profile, env.connect),
             // The password was stored when the open had to ask for it, so the stored one is current.
             access: async () => env.testAccess(profile, await store.password(profile), undefined),
             storage: profile.kind !== 'quack',
@@ -203,7 +171,7 @@ export function registerConnectionCommands(env: ConnectionCommandEnv): vscode.Di
     }),
 
     register('aantje.disconnect', async (node) => {
-      if (node) {
+      if (node && (await mayDiscard(node.ref.connectionId))) {
         await tree.disconnect(node.ref.connectionId);
       }
     }),
@@ -212,6 +180,93 @@ export function registerConnectionCommands(env: ConnectionCommandEnv): vscode.Di
       tree.refresh(node);
     }),
   ];
+}
+
+/** What the wizard asks of the extension: the test, the data path, new files, the certificate, the Microsoft account. */
+function wizardDeps(
+  env: ConnectionCommandEnv,
+  logged: <T>(what: string, run: () => Promise<T>) => Promise<T>,
+): WizardDeps {
+  const { store } = env;
+  return {
+    store,
+    certificateFingerprint: (host, port) =>
+      logged(`Reading the TLS certificate of ${host}:${port}`, () => certificateFingerprint(host, port)),
+    entraUser: (tenant) => logged('Signing in with the Microsoft account', () => env.entraUser(tenant)),
+    testConnection: (profile, password, storageValues) =>
+      logged(`Testing the connection "${profile.name}"`, () =>
+        testCatalogAndStorage({
+          open: () => openForTest(profile, password, env.connect),
+          access: () => env.testAccess(profile, password, storageValues),
+          storage: profile.kind !== 'quack',
+        }),
+      ),
+    dataPathOf: async (profile, password) => {
+      const { reader } = await openForTest(profile, password, env.connect);
+      try {
+        return globalValue(await reader.metadata(), 'data_path');
+      } finally {
+        await reader.close();
+      }
+    },
+    storageSecretsChanged: (profile) => env.editors.closeSessionsOf(profile.id),
+    newDatabase: {
+      exists: (path) =>
+        stat(path).then(
+          () => true,
+          () => false,
+        ),
+      create: async (profile) => {
+        await mkdir(dirname(profile.path), { recursive: true });
+        await logged(`Creating the DuckDB database of the connection "${profile.name}"`, async () => {
+          (await env.plainDatabases.borrow(profile, { create: true })).release();
+        });
+      },
+    },
+    fileLake: {
+      exists: (path) =>
+        stat(path).then(
+          () => true,
+          () => false,
+        ),
+      create: async (profile, dataPath, storageValues) => {
+        // SQLite and DuckDB make the file, not the folder it is in.
+        await mkdir(dirname(profile.path), { recursive: true });
+        await logged(`Creating a DuckLake for the connection "${profile.name}"`, async () =>
+          attachNewLake(await env.testAccess(profile, undefined, storageValues), dataPath, {
+            sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+            report: () => undefined,
+            log: env.logger,
+          }),
+        );
+      },
+    },
+  };
+}
+
+// A database in memory loses what it holds when it disconnects: with tables or views in it, the user is asked first.
+function discardCheck(env: ConnectionCommandEnv, ui: WizardUi): (connectionId: string) => Promise<boolean> {
+  const { store, tree } = env;
+  return async (connectionId: string): Promise<boolean> => {
+    const profile = store.get(connectionId);
+    const reader = tree.reader(connectionId);
+    if (
+      profile?.kind !== 'plain' ||
+      profile.path !== undefined ||
+      !reader ||
+      !env.plainDatabases.peek(connectionId)
+    ) {
+      return true;
+    }
+    const held = await reader.entries(0).catch(() => []);
+    return (
+      held.length === 0 ||
+      ui.confirm(
+        `Disconnect "${profile.name}"? Its database is in memory: the ${held.length === 1 ? 'table or view' : `${held.length} tables and views`} in it are lost.`,
+        'Disconnect',
+      )
+    );
+  };
 }
 
 /**

@@ -49,10 +49,30 @@ const TEXTS: readonly (readonly [string, string])[] = [
   ['outliers-z-score', outliersZScore],
 ];
 
+// The ones whose SQL needs a DuckLake (snapshots, time travel, maintenance, commit messages, partitioning): Use refuses
+// them on a DuckDB database without DuckLake (#512).
+const DUCKLAKE_ONLY: ReadonlySet<string> = new Set([
+  'partitioned-table',
+  'table-changes',
+  'table-at-version',
+  'expire-cleanup',
+  'restore-table',
+  'table-at-time',
+  'add-data-files',
+  'commit-message',
+  'flush-inlined',
+]);
+
 /** The built-in templates, in the order of the page. */
 export const BUILTIN_TEMPLATES: readonly Template[] = TEXTS.map(([slug, raw]) => {
   const text = normalizedText(raw);
-  return { id: `builtin-${slug}`, source: 'builtin', text, ...fieldsOf(text) };
+  return {
+    id: `builtin-${slug}`,
+    source: 'builtin',
+    text,
+    ...fieldsOf(text),
+    ...(DUCKLAKE_ONLY.has(slug) ? { ducklake: true as const } : {}),
+  };
 });
 
 /** The example of Download example: every field of the header filled in and explained. */

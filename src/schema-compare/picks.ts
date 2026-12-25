@@ -32,7 +32,7 @@ export const tableItems = (side: Side, entries: readonly CatalogEntry[]): SideIt
     .toSorted((a, b) => collator.compare(a.schemaName, b.schemaName) || collator.compare(a.name, b.name))
     .map((table) => ({
       label: label(side, `${table.schemaName}.${table.name}`),
-      description: `@${side.snapshot}`,
+      description: side.plain ? '' : `@${side.snapshot}`,
       value: { side, table },
     }));
 
@@ -42,6 +42,6 @@ export const schemaItems = (side: Side, schemas: readonly SchemaInfo[]): SideIte
     .toSorted((a, b) => collator.compare(a.name, b.name))
     .map((schema) => ({
       label: label(side, schema.name),
-      description: `@${side.snapshot}`,
+      description: side.plain ? '' : `@${side.snapshot}`,
       value: { side, schema },
     }));

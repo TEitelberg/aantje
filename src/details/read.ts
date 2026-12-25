@@ -45,6 +45,8 @@ export interface DetailsInputs {
   readonly now: Date;
   /** The dependencies at the snapshot (the Dependencies report's read); a failure leaves the counts out. */
   readonly graph: (signal: AbortSignal | undefined) => Promise<DependencyGraph>;
+  /** A DuckDB database without DuckLake (#512): it has no data files, inlined rows or snapshots to read. */
+  readonly plain?: boolean;
 }
 
 // Schemas whose tables are read at the same time, and tables whose partitioning and sort order are.
@@ -163,6 +165,7 @@ export async function readDetails(
   signal?: AbortSignal,
 ): Promise<DetailsData> {
   const { snapshot, scope, latest } = inputs;
+  const lake = inputs.plain !== true;
   const schemas: SchemaInfo[] = (await reader.schemas(snapshot)).filter(
     ({ id }) => scope.kind === 'lake' || id === scope.id,
   );
@@ -172,10 +175,12 @@ export async function readDetails(
     inBatches(schemas, SCHEMAS_AT_ONCE, signal, (schema) => reader.tables(schema.id, snapshot)),
     reader.views(schemaId, snapshot),
     reader.macros(schemaId, snapshot),
-    reader.smallFiles(snapshot, signal),
-    reader.deleteFiles(snapshot, scopeRef, signal),
-    latest ? reader.maintenanceFacts(scopeRef, OBJECT_LIMIT, signal).catch(() => undefined) : undefined,
-    reader.snapshotActivity(ACTIVITY_LIMIT, { to: snapshot }, signal),
+    lake ? reader.smallFiles(snapshot, signal) : [],
+    lake ? reader.deleteFiles(snapshot, scopeRef, signal) : new Map<number, number>(),
+    latest && lake
+      ? reader.maintenanceFacts(scopeRef, OBJECT_LIMIT, signal).catch(() => undefined)
+      : undefined,
+    lake ? reader.snapshotActivity(ACTIVITY_LIMIT, { to: snapshot }, signal) : { snapshots: [], more: false },
     inputs.graph(signal).catch(() => undefined),
   ]);
   stopped(signal);
@@ -272,5 +277,6 @@ export async function readDetails(
     changesFrom: activity.more ? (activity.snapshots.at(-1)?.id ?? snapshot) : null,
     inlined: status,
     dependencies: graph !== undefined,
+    ...(lake ? {} : { plain: true }),
   };
 }

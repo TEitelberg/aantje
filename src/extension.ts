@@ -28,6 +28,10 @@ import type { ConnectionProfile } from './connections/profile';
 import { useRdsCaBundle } from './connections/rds-ca';
 import { IdMemory } from './connections/remembered-ids';
 import { ConnectionStore } from './connections/store';
+import type { PlainDatabases } from './plain/registry';
+import { createPlainDatabases } from './plain/registry.vscode';
+import { registerDemoCommands } from './demo/commands.vscode';
+import { registerPlainCommands } from './plain/commands.vscode';
 import {
   createDataAccessFactory,
   readDataSettings,
@@ -35,6 +39,7 @@ import {
 } from './data/access.vscode';
 import type { StorageValues } from './storage/config';
 import { createDataActions, registerDataCommands } from './data/commands.vscode';
+import { pickDataFrame } from './notebook/pick.vscode';
 import { S3CredentialStore } from './data/credentials';
 import { describeRelation } from './data/engine';
 import { resolveViewColumns } from './data/resolve';
@@ -93,6 +98,7 @@ import { registerTimeTravelCommands } from './time-travel.vscode';
 import { performanceTips } from './tips/connection';
 import { createMcpHistory } from './mcp/history.vscode';
 import { registerMcpServer } from './mcp/mcp.vscode';
+import { registerAskAantje } from './assistant/assistant.vscode';
 import { createTreeFilters } from './tree/filter.vscode';
 import { readSnapshotLimit } from './tree/snapshots.vscode';
 import { registerTemplates } from './templates/commands.vscode';
@@ -118,6 +124,7 @@ interface Running {
   readonly tree: CatalogTree;
   readonly editors: QueryEditors;
   readonly languageService: LanguageService;
+  readonly plainDatabases: PlainDatabases;
 }
 
 let running: Running | undefined;
@@ -140,16 +147,40 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi | undef
   const explorer = createExplorer(context, core, sql.editors, logger);
   const env = createCommandEnv(context, core, explorer, sql.editors, shared);
   registerSqlEditing(context, core, sql, shared);
-  context.subscriptions.push(...registerTemplates({ ...shared, ...sql, context }));
+  context.subscriptions.push(
+    ...registerTemplates({
+      ...shared,
+      ...sql,
+      context,
+      isPlain: (id) => core.store.get(id)?.kind === 'plain',
+    }),
+  );
   registerExplorerCommands(context, core, explorer, env, shared);
   context.subscriptions.push(
     ...optionalHost.register({ ...core, ...shared, ...explorer, ...env, uri: context.extensionUri }),
-    ...registerMcpServer(context, core, { ...shared, ...env, ...explorer, secrets }),
+    ...registerMcpServer(context, core, { ...shared, ...env, ...explorer, secrets, panels: sql.panels }),
+    ...registerAskAantje({
+      ...shared,
+      context,
+      editors: sql.editors,
+      results: sql.panels,
+      store: core.store,
+      secrets,
+    }),
   );
 
   explorer.connection.updateStatus();
 
-  running = { logger, tree: core.catalogTree, editors: sql.editors, languageService: sql.service };
+  // The SQL editors give the connections of a database back before it closes (Disconnect, a changed entry).
+  context.subscriptions.push(core.plainDatabases.onWillClose((id) => sql.editors.closeSessionsOf(id)));
+
+  running = {
+    logger,
+    tree: core.catalogTree,
+    editors: sql.editors,
+    languageService: sql.service,
+    plainDatabases: core.plainDatabases,
+  };
   return exportsFor(context.extensionMode, {
     tree: core.catalogTree,
     view: explorer.view,
@@ -169,6 +200,7 @@ export async function deactivate(): Promise<void> {
         'SQL editors': () => current.editors.dispose(),
         'language service': () => current.languageService.dispose(),
         'catalog tree': () => current.tree.dispose(),
+        'DuckDB databases': () => current.plainDatabases.dispose(),
       },
       current.logger,
     );
@@ -279,6 +311,7 @@ function createCommandEnv(
     openSql: (connectionId, text, attach) => openForConnection(editors, text, connectionId, attach),
     viewsTrusted: (profile) => core.trust.isTrusted(profile),
     confirmViews: core.confirmViewsOf,
+    pickDataFrame: () => pickDataFrame(context.globalState),
   });
   const host: ReportHostEnv = { tree, store, logger, extensionUri, active: connection.active };
   const tableActions: TableActionEnv = {
@@ -333,6 +366,7 @@ function registerSqlEditing(
   const catalogs = catalogCache({
     reader: (id) => tree.reader(id),
     snapshot: (id) => tree.state(id).latestSnapshot,
+    plain: (id) => tree.state(id).plain,
     foreign: core.optional.catalogs,
     views: trustedViewColumns({
       store,
@@ -398,6 +432,7 @@ function registerExplorerCommands(
       view,
       logger,
       connect: core.connect,
+      plainDatabases: core.plainDatabases,
       testAccess: core.testAccess,
       editors,
       entraUser: (tenant) => core.azureAuth.entraUser(tenant),
@@ -486,7 +521,25 @@ function registerExplorerCommands(
     }),
     ...registerRestoreCommands({ tree, openSql: env.dataActions.openSql, register, parser: env.parser }),
     ...registerScriptCommands({ tree, openSql: env.dataActions.openSql, register }),
-    ...registerFilesCommands({ tree, openSql: env.dataActions.openSql, register }),
+    ...registerFilesCommands({
+      tree,
+      openSql: env.dataActions.openSql,
+      register,
+      profile: (id) => store.get(id),
+    }),
+    ...registerDemoCommands({
+      storageFolder: context.globalStorageUri.fsPath,
+      store,
+      tree,
+      plainDatabases: core.plainDatabases,
+      closeSessions: (connectionId) => editors.closeSessionsOf(connectionId),
+      trust,
+      openSql: env.dataActions.openSql,
+      extensionDirectory: () => readDataSettings().extensionDirectory,
+      logger,
+      register,
+    }),
+    ...registerPlainCommands({ store, plainDatabases: core.plainDatabases, logger, register }),
     // The versions of aantje and of its DuckDB engine; Details opens the page of aantje in the Extensions view.
     register('aantje.showInfo', () => showInfo(context.extension)),
     // The settings of aantje in the Settings editor, in their groups (#148).
@@ -544,14 +597,24 @@ function createCore(context: vscode.ExtensionContext, secrets: SecretRegistry, l
     secrets.add(value),
   );
   const signIn = { ...azureAuth, awsDbToken };
+  const plainDatabases = createPlainDatabases(
+    context,
+    store,
+    (profile) => dataAccess(profile, undefined),
+    logger,
+  );
   const connect = {
     store,
-    open: (profile: ConnectionProfile, password: string | undefined) =>
+    open: (profile: ConnectionProfile, password: string | undefined, purpose?: 'test') =>
       openCatalog(profile, {
         password,
         wasmPath,
         statementTimeoutMs: queryTimeoutMs(),
         extensionDirectory: readDataSettings().extensionDirectory,
+        plainDatabase: (plain) =>
+          purpose === 'test'
+            ? plainDatabases.borrow(plain)
+            : plainDatabases.acquire(plain).then((database) => ({ database, release: () => undefined })),
       }),
     askPassword,
     signInToken: (profile: ConnectionProfile) =>
@@ -565,7 +628,11 @@ function createCore(context: vscode.ExtensionContext, secrets: SecretRegistry, l
   const trust = createTrustStore(context.globalState, logger);
   const confirmViewsOf = confirmViews(trust);
   const accessWith = (stored: Parameters<typeof createDataAccessFactory>[2], silent = false) =>
-    createDataAccessFactory(store, credentials, stored, queryTimeoutMs, logger, signIn, { silent });
+    createDataAccessFactory(store, credentials, stored, queryTimeoutMs, logger, signIn, {
+      silent,
+      // The database of the connection when it is open, else one for the read alone.
+      plainDatabase: (profile) => plainDatabases.borrow(profile),
+    });
   const dataAccess = accessWith(store.storage);
   // Completion reads view columns while the user types: this access never shows a sign-in.
   const quietAccess = accessWith(store.storage, true);
@@ -597,6 +664,7 @@ function createCore(context: vscode.ExtensionContext, secrets: SecretRegistry, l
   const catalogTree: CatalogTree = new CatalogTree({
     profiles: () => store.list(),
     open: (profile) => openWithPassword(profile, connect),
+    disconnected: (connectionId) => plainDatabases.close(connectionId),
     // The columns of a view are known only to DuckDB, which runs the SQL stored in the catalog: ask first.
     viewColumns: resolveViewColumns({
       store,
@@ -643,6 +711,7 @@ function createCore(context: vscode.ExtensionContext, secrets: SecretRegistry, l
   return {
     store,
     connect,
+    plainDatabases,
     testAccess,
     credentials,
     trust,

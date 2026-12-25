@@ -130,10 +130,20 @@ export function schemaScript(input: SchemaScriptInput, tokenize: Tokenize): Prom
   return checkedScript((check) => {
     const sections = [
       dropLines(input),
-      ...tables.different.map(({ left, right }) => tableUpdate(left, right, check, targetDrops(target))),
+      ...tables.different.map(({ left, right }) =>
+        tableUpdate(left, right, check, targetDrops(target), {
+          plain: target.plain === true,
+          fromPlain: source.plain === true,
+        }),
+      ),
       tables.onlyLeft.flatMap((table) => {
         const read = created.get(table.id);
-        return read ? createLines(tableDdl(target.schemaName, read, check)) : [];
+        if (!read) return [];
+        // A DuckDB database takes neither the options nor the partitioning and sort order of a DuckLake table.
+        const made = target.plain
+          ? { state: { ...read.state, partitioning: undefined, sortOrder: undefined }, options: [] }
+          : read;
+        return createLines(tableDdl(target.schemaName, made, check));
       }),
       definitionLines(input, check),
     ].filter((lines) => lines.length > 0);

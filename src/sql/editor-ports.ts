@@ -31,10 +31,11 @@ export type EditorConnection = ConnectionProfile | ModuleConnectionRef;
 export const signatureOf = (connection: EditorConnection): string =>
   connection.kind === 'module' ? `module ${connection.signature}` : openingSignature(connection);
 
-// The read-only mode exists to avoid the lock of a DuckDB file; a Quack server has none and enforces its own rights, and
-// a connection of a module has no lake: the systems behind its catalogs decide.
+// The read-only mode exists to avoid the lock of a DuckDB file; a Quack server has none and enforces its own rights, a
+// connection of a module has no lake: the systems behind its catalogs decide, and a DuckDB database without DuckLake
+// shares one database with its explorer, which the connection opens read-only or not (#512).
 export function hasReadOnlySessions(profile: EditorConnection): boolean {
-  return profile.kind !== 'quack' && profile.kind !== 'module';
+  return profile.kind !== 'quack' && profile.kind !== 'module' && profile.kind !== 'plain';
 }
 
 /** Whether the session locks the catalog file so that no one else, the explorer included, can read it. */

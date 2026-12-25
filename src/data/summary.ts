@@ -18,7 +18,10 @@ export function summarizeRelation(
   return withWholeRelation(access, table, signal, async (connection, relation) => {
     const run = async (sql: string): Promise<readonly (readonly unknown[])[]> =>
       (await connection.runAndReadAll(sql)).getRowsJson();
-    const newest = access.snapshot ?? (await run(newestSnapshotQuery()))[0]?.[0];
+    // A DuckDB database without DuckLake has no snapshot to name (#512).
+    const newest = access.plainDatabase
+      ? undefined
+      : (access.snapshot ?? (await run(newestSnapshotQuery()))[0]?.[0]);
     const found = await summarize(run, `SELECT * FROM ${relation}`);
     return {
       cover: {

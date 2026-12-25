@@ -13,14 +13,17 @@ import { performanceTips } from '../tips/connection';
 import type { TipsEnv } from '../tips/connection';
 import type { CatalogTree } from '../tree/model';
 import type { ExecuteToolsEnv } from './execute-tools';
-import { openMcpSession } from './open-session';
+import type { PlainDatabases } from '../plain/registry';
+import { openMcpPlainSession, openMcpSession } from './open-session';
 import { McpSessions, sessionsToClose } from './sessions';
 
 /** The largest `aantje.mcp.maxRows`; keep in step with its maximum in package.json. */
 const MAX_SAMPLE_ROWS = 1000;
 
 export interface ExecuteCore extends TipsEnv {
-  readonly catalogTree: Pick<CatalogTree, 'reader' | 'state' | 'onDidChange'>;
+  readonly catalogTree: Pick<CatalogTree, 'reader' | 'state' | 'onDidChange' | 'connect' | 'disconnect'>;
+  /** The shared databases of the DuckDB connections without DuckLake, whose MCP sessions take connections of them (#512). */
+  readonly plainDatabases?: Pick<PlainDatabases, 'close' | 'onWillClose'>;
   readonly trust: { isTrusted(profile: ConnectionProfile): boolean };
   /** aantje's question whether to trust the views of a connection; throws on a decline. */
   readonly confirmViewsOf: (profile: ConnectionProfile, asker?: string) => Promise<void>;
@@ -50,18 +53,26 @@ export function createExecuteTools(
 ): ExecuteTools {
   const sampleRows = (): number =>
     wholeNumberOf(setting('mcp.maxRows'), { min: 0, max: MAX_SAMPLE_ROWS, fallback: 0 });
+  // DuckDB invalidated a shared database: it closes, and a connected explorer opens it again (#512).
+  const reopen = async (id: string): Promise<void> => {
+    if (core.catalogTree.state(id).status !== 'connected') return core.plainDatabases?.close(id);
+    await core.catalogTree.disconnect(id);
+    await core.catalogTree.connect(id);
+  };
   const sessions = new McpSessions({
     open: async (profile, signal) =>
       // A connection of a module of its own opens in the module (#185); it has no lake.
       profile.kind === 'module'
         ? optionalConnections.openSession(profile.id, 'mcp', signal)
-        : openMcpSession(
-            await core.quietAccess(profile, undefined),
-            (await core.optional?.addOns({ place: 'mcp', connection: connectionOf(profile) })) ?? [],
-            signal,
-            // While no rows are handed out, DuckDB itself refuses every file and URL but the data of the lake (#458).
-            sampleRows() <= 0,
-          ),
+        : profile.kind === 'plain'
+          ? openMcpPlainSession(await core.quietAccess(profile, undefined), () => void reopen(profile.id))
+          : openMcpSession(
+              await core.quietAccess(profile, undefined),
+              (await core.optional?.addOns({ place: 'mcp', connection: connectionOf(profile) })) ?? [],
+              signal,
+              // While no rows are handed out, DuckDB itself refuses every file and URL but the data of the lake (#458).
+              sampleRows() <= 0,
+            ),
     onError: (_, error) => logger.warn(`MCP: closing a session failed: ${messageOf(error)}`),
   });
   // A session keeps the lake open; it goes with the explorer's connection, so that a writable SQL editor can take the
@@ -81,6 +92,8 @@ export function createExecuteTools(
   // one with what the module adds now.
   const listeners = [
     core.catalogTree.onDidChange(() => closeStale()),
+    // The connections of a shared database go back before it closes.
+    ...(core.plainDatabases ? [core.plainDatabases.onWillClose((id) => sessions.close(id))] : []),
     optionalConnections.onDidChange(() => closeStale(true)),
     // Whether the session refuses the files is decided when it opens: the next call opens one for the setting of now.
     vscode.workspace.onDidChangeConfiguration((event) => {

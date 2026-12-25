@@ -2,23 +2,40 @@ import { isMaintenanceAction } from '../catalog/changes';
 import type { CatalogReader, SchemaInfo, SnapshotId, ViewInfo } from '../catalog/model';
 import type { RelationColumn } from '../data/types';
 import { visibleLine as shown } from '../markdown';
+import {
+  attachedColumnNode,
+  attachedDatabaseNode,
+  attachedRelationNode,
+  attachedSchemaNode,
+} from './attached-nodes';
 import { byName } from '../order';
 import { filterDescription, folderFilter, ownFilter } from './filter';
 import type { FilteredFolder, Filters } from './filter';
-import { changeDetail, columnTagDetail, partitionDetail, sortDetail, tableTagDetail } from './format';
+import {
+  changeDetail,
+  columnTagDetail,
+  constraintDetail,
+  indexDetail,
+  partitionDetail,
+  sortDetail,
+  tableTagDetail,
+} from './format';
 import type { TreeDetail } from './format';
 import {
   columnNode,
   detailNode,
   folderNode,
+  indexNode,
   macroNode,
   messageNode,
+  schemaNode,
   snapshotNode,
   tableNode,
   viewColumnNode,
   viewNode,
 } from './nodes';
-import type { NodeRef, TreeNode } from './refs';
+import type { NodeFlavor } from './nodes';
+import type { FolderRef, NodeRef, TreeNode } from './refs';
 
 // The levels below a connection, read from its catalog; pure but for the reads. The model caches them.
 
@@ -36,8 +53,8 @@ export interface LevelSource {
   readonly snapshot: SnapshotId;
   /** Without it a view has no children. */
   readonly columnsOfView: ViewReader | undefined;
-  /** The connection is an Azure DuckLake: its tables and views get context values of their own. */
-  readonly azure: boolean;
+  /** An Azure DuckLake or a DuckDB database without DuckLake: its tables and views get context values of their own. */
+  readonly flavor: NodeFlavor;
   /** The filters of the connection by name; none when empty. */
   readonly filters: Filters;
   /** The children of a node of an optional module (#173). */
@@ -69,7 +86,11 @@ export async function readBelow(source: LevelSource, node: TreeNode): Promise<Tr
     case 'folder':
       return readFolder(source, node, ref);
     case 'table':
-      return readTable(reader, snapshot, node, ref);
+      // A database has no statistics, history, partitioning, sort order or tags of a lake (#512), but keys and
+      // indexes (#553).
+      return source.flavor === 'plain'
+        ? readDatabaseTable(reader, snapshot, node, ref)
+        : readTable(reader, snapshot, node, ref);
     case 'snapshot':
       return readSnapshot(reader, node, ref);
     case 'column':
@@ -82,6 +103,8 @@ export async function readBelow(source: LevelSource, node: TreeNode): Promise<Tr
         : [];
     case 'module':
       return [...(await source.module(node))];
+    case 'attached':
+      return readAttached(reader, node, ref);
     case 'connection':
     case 'lakeFolder':
     case 'viewColumn':
@@ -121,6 +144,28 @@ async function readTable(
   ];
 }
 
+// The columns of a table of a DuckDB database without DuckLake, and its constraints and indexes when it has any.
+async function readDatabaseTable(
+  reader: CatalogReader,
+  snapshot: SnapshotId,
+  node: TreeNode,
+  { schema, table }: Extract<NodeRef, { kind: 'table' }>,
+): Promise<TreeNode[]> {
+  const [columns, keys] = await Promise.all([
+    reader.columns(table.id, snapshot),
+    reader.tableKeys?.(schema.name, table.name) ?? { constraints: [], indexes: [] },
+  ]);
+  return [
+    folderNode(node, { folder: 'columns', schema, table, columns }),
+    ...(keys.constraints.length > 0
+      ? [folderNode(node, { folder: 'constraints', schema, table, constraints: keys.constraints })]
+      : []),
+    ...(keys.indexes.length > 0
+      ? [folderNode(node, { folder: 'indexes', schema, table, indexes: keys.indexes })]
+      : []),
+  ];
+}
+
 // A change of a table's rows or structure links to the table at the snapshot; maintenance only moves files.
 async function readSnapshot(
   reader: CatalogReader,
@@ -142,6 +187,14 @@ async function readSnapshot(
 }
 
 /** A node with a filter of its own shows it in its description and with a filter icon. */
+/** The schemas of a connection by name, each with its own filter; `plain`: those of a DuckDB database without DuckLake. */
+export function schemaNodes(node: TreeNode, schemas: readonly SchemaInfo[], filters: Filters, plain = false) {
+  return schemas
+    .toSorted(byName)
+    .map((schema) => schemaNode(node, schema, plain))
+    .map((schema) => withFilter(schema, ownFilter(filters, schema.ref)));
+}
+
 export function withFilter(node: TreeNode, filter: string | undefined): TreeNode {
   return filter === undefined
     ? node
@@ -178,23 +231,21 @@ async function readFolder(
   node: TreeNode,
   ref: Extract<NodeRef, { kind: 'folder' }>,
 ): Promise<TreeNode[]> {
-  const { reader, snapshot, columnsOfView, azure } = source;
-  const details = (prefix: string, list: readonly TreeDetail[]): TreeNode[] =>
-    list.map((detail, index) => detailNode(node, `${prefix}${index}`, detail));
+  const { reader, snapshot, columnsOfView, flavor } = source;
   switch (ref.folder) {
     case 'tables':
       return objectsOf(
         source,
         node,
         { schemaId: ref.schema.id, folder: 'tables', objects: ref.tables, none: 'No tables.' },
-        (table) => tableNode(node, ref.schema, table, azure),
+        (table) => tableNode(node, ref.schema, table, flavor),
       );
     case 'views':
       return objectsOf(
         source,
         node,
         { schemaId: ref.schema.id, folder: 'views', objects: ref.views, none: 'No views.' },
-        (view) => viewNode(node, ref.schema, view, columnsOfView !== undefined, azure),
+        (view) => viewNode(node, ref.schema, view, columnsOfView !== undefined, flavor),
       );
     case 'macros':
       return objectsOf(
@@ -212,16 +263,6 @@ async function readFolder(
       const columns = await columnsOfView(ref.schema, ref.view, snapshot);
       return columns.map((column, index) => viewColumnNode(node, ref.schema, ref.view, column, index));
     }
-    case 'partitioning':
-      return details(
-        'p',
-        ref.partitioning.columns.map((column) => partitionDetail(ref.schema, ref.table, column)),
-      );
-    case 'sortOrder':
-      return details(
-        'e',
-        ref.sortOrder.expressions.map((sort) => sortDetail(ref.schema, ref.table, sort)),
-      );
     case 'statistics':
     case 'history':
     case 'queryHistory':
@@ -230,14 +271,79 @@ async function readFolder(
     case 'files':
     case 'iceberg':
       return [];
-    case 'tags':
-      return details('k', [
-        ...ref.tags.table.map((tag) => tableTagDetail(ref.schema, ref.table, tag)),
-        ...ref.tags.columns.map((tag) => columnTagDetail(ref.schema, ref.table, tag)),
-      ]);
     case 'snapshots':
       return (await reader.snapshots(ref.limit === 'all' ? undefined : ref.limit)).map((entry) =>
         snapshotNode(node, entry),
+      );
+    case 'attached':
+      return ref.databases.map((database) => attachedDatabaseNode(node, database));
+    default:
+      return tableDetails(node, ref);
+  }
+}
+
+/** Below an attached database (#552): its schemas, their tables and views, and their columns as DuckDB keeps them. */
+async function readAttached(
+  reader: CatalogReader,
+  node: TreeNode,
+  ref: Extract<NodeRef, { kind: 'attached' }>,
+): Promise<TreeNode[]> {
+  const { attached } = reader;
+  const { database, schemaName, relation } = ref;
+  if (!attached || ref.column !== undefined) return [];
+  if (schemaName === undefined) {
+    const schemas = await attached.schemas(database.name);
+    return schemas.length > 0
+      ? schemas.map((schema) => attachedSchemaNode(node, ref, schema.name))
+      : [messageNode(node, 'No schemas.', 'info')];
+  }
+  if (relation === undefined) {
+    const schema = (await attached.schemas(database.name)).find(({ name }) => name === schemaName);
+    const relations = [
+      ...(schema?.tables ?? []).map((name) => ({ kind: 'table' as const, name })),
+      ...(schema?.views ?? []).map((name) => ({ kind: 'view' as const, name })),
+    ];
+    return relations.length > 0
+      ? relations.map((entry) => attachedRelationNode(node, ref, entry))
+      : [messageNode(node, 'No tables or views.', 'info')];
+  }
+  return (await attached.columns(database.name, schemaName, relation.name)).map((column) =>
+    attachedColumnNode(node, ref, column),
+  );
+}
+
+/** The facts of a table that its folders list: its layout and tags on a lake, its keys and indexes on a database. */
+function tableDetails(
+  node: TreeNode,
+  ref: Extract<FolderRef, { folder: 'partitioning' | 'sortOrder' | 'tags' | 'constraints' | 'indexes' }>,
+): TreeNode[] {
+  const details = (prefix: string, list: readonly TreeDetail[]): TreeNode[] =>
+    list.map((detail, index) => detailNode(node, `${prefix}${index}`, detail));
+  const { schema, table } = ref;
+  switch (ref.folder) {
+    case 'partitioning':
+      return details(
+        'p',
+        ref.partitioning.columns.map((column) => partitionDetail(schema, table, column)),
+      );
+    case 'sortOrder':
+      return details(
+        'e',
+        ref.sortOrder.expressions.map((sort) => sortDetail(schema, table, sort)),
+      );
+    case 'tags':
+      return details('k', [
+        ...ref.tags.table.map((tag) => tableTagDetail(schema, table, tag)),
+        ...ref.tags.columns.map((tag) => columnTagDetail(schema, table, tag)),
+      ]);
+    case 'constraints':
+      return details(
+        'k',
+        ref.constraints.map((constraint) => constraintDetail(schema, table, constraint)),
+      );
+    case 'indexes':
+      return ref.indexes.map((index, at) =>
+        indexNode(node, `i${at}`, indexDetail(schema, table, index), { schema, table, index }),
       );
   }
 }

@@ -13,8 +13,8 @@ export interface CommitMessage {
 }
 
 /** The call that gives the transaction it runs in its message, on the lake as the session attaches it. */
-export function setCommitMessageCall({ author, message }: CommitMessage): string {
-  return `CALL ${LAKE}.set_commit_message(${author === null ? 'NULL' : quoteLiteral(author)}, ${quoteLiteral(message)})`;
+export function setCommitMessageCall({ author, message }: CommitMessage, catalog = LAKE): string {
+  return `CALL ${catalog}.set_commit_message(${author === null ? 'NULL' : quoteLiteral(author)}, ${quoteLiteral(message)})`;
 }
 
 /**
@@ -22,8 +22,8 @@ export function setCommitMessageCall({ author, message }: CommitMessage): string
  * message on one line: removing the `-- ` gives the snapshot that message. When the SQL editor asks for a message at
  * the COMMIT, the one given there comes later and counts.
  */
-export function commitMessageLine(suggestion: string): string {
-  return `-- ${setCommitMessageCall({ author: null, message: withoutInvisible(suggestion) })};`;
+export function commitMessageLine(suggestion: string, catalog?: string): string {
+  return `-- ${setCommitMessageCall({ author: null, message: withoutInvisible(suggestion) }, catalog)};`;
 }
 
 /**

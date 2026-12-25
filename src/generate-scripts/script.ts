@@ -4,7 +4,7 @@ import { checkedScript } from '../ddl-script/check';
 import type { Tokenize } from '../ddl-script/check';
 import { macroLines, viewLines } from '../ddl-script/definitions';
 import { commentName } from '../ddl-script/names';
-import { createLines, tableDdl } from '../ddl-script/table-ddl';
+import { createLines, tableDdl, withKeptDdl } from '../ddl-script/table-ddl';
 import { ALL_FILE, filePaths } from './files';
 import { compareObjects, graphKeyOf } from './objects';
 import type { LakeObject } from './objects';
@@ -31,10 +31,16 @@ export interface GeneratedScript {
   readonly sections: readonly ScriptSection[];
 }
 
-const header = (snapshot: SnapshotId): string[] => [
-  `-- Generate Scripts: the structure of the selected tables, views and macros at snapshot ${snapshot}, without data. Nothing has run: read the statements, then run them in a read/write SQL session.`,
-  '-- The names have no catalog prefix: run the script where the lake that gets the objects is the default catalog (USE lake;).',
-];
+const header = (snapshot: SnapshotId, plain: boolean): string[] =>
+  plain
+    ? [
+        '-- Generate Scripts: the structure of the selected tables, views and macros, without data. Nothing has run: read the statements, then run them in a read/write SQL session.',
+        '-- The names have no catalog prefix: run the script where the database that gets the objects is the default catalog.',
+      ]
+    : [
+        `-- Generate Scripts: the structure of the selected tables, views and macros at snapshot ${snapshot}, without data. Nothing has run: read the statements, then run them in a read/write SQL session.`,
+        '-- The names have no catalog prefix: run the script where the lake that gets the objects is the default catalog (USE lake;).',
+      ];
 
 const NO_GRAPH =
   '-- Which views and macros use which could not be read, so their order may not work: one may need another that comes after it.';
@@ -79,7 +85,10 @@ export async function generateScript(input: ScriptInput, tokenize: Tokenize): Pr
       if (object.kind === 'macro')
         return [{ object, lines: [...notes, ...macroLines(object.schema.name, object.macro, options)] }];
       const table = input.tables.get(object.id);
-      return table ? [{ object, lines: createLines(tableDdl(object.schema.name, table, check)) }] : [];
+      if (!table) return [];
+      const built = tableDdl(object.schema.name, table, check);
+      const kept = input.kept?.get(object.id);
+      return [{ object, lines: createLines(kept ? withKeptDdl(built, kept, check) : built) }];
     };
     const tables = objects.filter(({ kind }) => kind === 'table').flatMap(section);
     const ordered = order.ordered.flatMap(section);
@@ -88,7 +97,7 @@ export async function generateScript(input: ScriptInput, tokenize: Tokenize): Pr
     // Without a graph every view and macro is here, and one alone needs no order.
     const tail = input.graph ? [UNCLEAR] : unclear.length > 1 ? [NO_GRAPH] : [];
     return [
-      ...header(input.snapshot),
+      ...header(input.snapshot, input.plain === true),
       '',
       ...schemas.map((name) => `CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(name)};`),
       ...(tables.length + ordered.length > 0 ? ['', ...joined([...tables, ...ordered])] : []),

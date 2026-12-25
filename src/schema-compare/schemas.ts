@@ -94,13 +94,14 @@ const sameMacro = ({ left, right }: Paired<MacroInfo>): boolean =>
 /**
  * Two schemas from left to right. `compared` holds the table pairs that were read in full (`pairTables`); tables are
  * paired by name, views too, macros by kind and name. A view or macro differs when the text that the catalog stores
- * differs.
+ * differs. `layout` false: one side is a DuckDB database without DuckLake (`compareTables`).
  */
 export function compareSchemas(
   left: SchemaObjects,
   right: SchemaObjects,
   compared: readonly Paired<TableState>[],
   omitted: number,
+  layout = true,
 ): SchemaComparison {
   const tables = group(
     left.tables,
@@ -108,7 +109,10 @@ export function compareSchemas(
     ({ name }) => foldIdentifier(name),
     () => true,
   );
-  const checked = compared.map((pair) => ({ ...pair, differences: compareTables(pair.left, pair.right) }));
+  const checked = compared.map((pair) => ({
+    ...pair,
+    differences: compareTables(pair.left, pair.right, layout),
+  }));
   const different = checked.filter(({ differences }) => hasDifferences(differences));
   return {
     tables: {

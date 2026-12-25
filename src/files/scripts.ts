@@ -122,6 +122,12 @@ function readOf(source: ImportSource): { comment: readonly string[]; select: rea
   };
 }
 
+/** The SELECT that reads the source, without its semicolon, and the comment lines that explain it (a notebook, #561). */
+export function sourceSelect(source: ImportSource): { comment: readonly string[]; select: string } {
+  const { comment, select } = readOf(source);
+  return { comment, select: select.join('\n').replace(/;$/, '') };
+}
+
 /** The script that imports the source into a new table (`create`) or adds its rows to a table by name (`insert`). */
 export function importScript(source: ImportSource, target: TableRef, mode: ImportMode): string {
   const { comment, select } = readOf(source);

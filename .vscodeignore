@@ -14,6 +14,8 @@
 !dist/mcp-bridge.js
 !dist/aws-sdk.js
 !dist/rds-ca-bundle.pem
+# The page of show_result, which hosts of MCP Apps show in the chat (spike #538).
+!dist/mcp-app.html
 !media/icon.png
 !media/logo.png
 !media/aantje-activity.svg
@@ -27,6 +29,8 @@
 !LICENSE
 !THIRD-PARTY-NOTICES.md
 !docs/en/**
+# The skills that Copilot reads through contributes.chatSkills; the MCP prompt ask_data reads the same file.
+!skills/*/SKILL.md
 # The native DuckDB bindings are the only runtime dependency that is not bundled. npm installs only the
 # binding of the platform it runs on, so each platform-specific VSIX gets exactly one.
 !node_modules/@duckdb/node-bindings*/**

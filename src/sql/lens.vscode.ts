@@ -206,7 +206,7 @@ const connectLens = (document: vscode.TextDocument): vscode.CodeLens =>
 
 /**
  * The CodeLens above queries and their CTEs, and the commands Execute, Explain, Analysis and Statistics; a document
- * without a connection gets Connect to DuckLake instead.
+ * without a connection gets Connect instead.
  */
 export function registerLenses(env: LensEnv): vscode.Disposable[] {
   const { editors, service, logger, editorOf, connectionOf } = env;
