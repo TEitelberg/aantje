@@ -1,6 +1,8 @@
 # Changelog
 
-## [0.4.2] - 2026-12-25
+## [0.4.4] - 2026-12-25
+
+There are no releases 0.4.2 and 0.4.3: their builds were deleted before they were published, and this release carries all the changes below.
 
 Also in this release: DuckDB databases without DuckLake as connections of their own, a demo database and a demo lake, questions about the data in GitHub Copilot or Claude Code through aantje's MCP server, Create Notebook on files, and a new icon for the query histories.
 
