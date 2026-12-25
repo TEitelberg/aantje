@@ -50,6 +50,7 @@ export function createActiveConnection(env: ActiveConnectionEnv): {
             specVersion: state.specVersion,
             snapshot: state.snapshot,
             latestSnapshot: state.latestSnapshot,
+            ...(state.plain === undefined ? {} : { plain: state.plain }),
           })
         : undefined;
     if (!content) {
@@ -58,7 +59,8 @@ export function createActiveConnection(env: ActiveConnectionEnv): {
     }
     statusItem.text = content.text;
     statusItem.tooltip = content.tooltip;
-    statusItem.command = state?.status === 'connected' ? 'aantje.selectSnapshot' : undefined;
+    // A DuckDB database without DuckLake has no snapshots to select (#512).
+    statusItem.command = state?.status === 'connected' && !state.plain ? 'aantje.selectSnapshot' : undefined;
     statusItem.show();
   }
 

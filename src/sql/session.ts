@@ -296,11 +296,14 @@ export interface LiveSessionOptions {
   readonly access?: DataAccess;
   readonly mode: SessionMode;
   readonly maxRows: number;
-  readonly instance: Duckdb.DuckDBInstance;
+  /** The session's own instance and its temporary files, closed and removed with it; absent on a shared database. */
+  readonly instance?: Duckdb.DuckDBInstance;
   readonly connection: Duckdb.DuckDBConnection;
   /** A second connection that parses while `connection` runs a statement. */
   readonly parser: Duckdb.DuckDBConnection;
-  readonly temporary: { readonly temp_directory: string };
+  readonly temporary?: { readonly temp_directory: string };
+  /** The shared DuckDB of a `plain` connection whose connections the session has (#512): they go back when it closes. */
+  readonly shared?: SharedDatabase;
   /** Every secret of the lakes of the session, masked in what it reports. */
   readonly secrets: readonly string[];
   readonly moduleCatalogs: readonly string[];
@@ -309,7 +312,16 @@ export interface LiveSessionOptions {
   readonly refusedText?: string | undefined;
 }
 
-/** The session over an open engine; `openSqlSession` and `openModuleSession` make one. */
+/** The shared database of a session of a `plain` connection (#512). */
+export interface SharedDatabase {
+  /**
+   * Called once the session closed its connections, and awaited by its close; `invalidated`: DuckDB invalidated the
+   * database, which must close.
+   */
+  release(invalidated: boolean): Promise<void> | void;
+}
+
+/** The session over an open engine; `openSqlSession`, `openModuleSession` and `openPlainSession` make one. */
 export class LiveSession implements SqlSession {
   inTransaction: TransactionState = 'none';
   invalidated = false;
@@ -333,10 +345,11 @@ export class LiveSession implements SqlSession {
   readonly mode: SessionMode;
   private readonly engine: Engine;
   private readonly maxRows: number;
-  private readonly instance: Duckdb.DuckDBInstance;
+  private readonly instance: Duckdb.DuckDBInstance | undefined;
   private readonly connection: Duckdb.DuckDBConnection;
   private readonly parser: Duckdb.DuckDBConnection;
-  private readonly temporary: { readonly temp_directory: string };
+  private readonly temporary: { readonly temp_directory: string } | undefined;
+  private readonly shared: SharedDatabase | undefined;
 
   constructor(options: LiveSessionOptions) {
     ({
@@ -347,13 +360,14 @@ export class LiveSession implements SqlSession {
       connection: this.connection,
       parser: this.parser,
       temporary: this.temporary,
+      shared: this.shared,
     } = options);
     const { access } = options;
     this.lake = access !== undefined;
     const { mode, moduleRefusal, refusedText } = options;
     this.context = access
       ? { mode, kind: access.profile.kind, storage: storageContextOf(access.storage), moduleRefusal }
-      : { mode, moduleRefusal, refusedText };
+      : { mode, moduleRefusal, refusedText, ...(this.shared ? { kind: 'plain' as const } : {}) };
     this.secrets = [...options.secrets];
     this.moduleCatalogs = new Set(options.moduleCatalogs.map((name) => foldIdentifier(name)));
     if (access) this.keepAzureTokenFresh(access);
@@ -394,6 +408,13 @@ export class LiveSession implements SqlSession {
   }
 
   async restrictFiles(directories: readonly string[] = []): Promise<void> {
+    // The settings belong to the instance: on a shared one they would restrict the explorer and every editor as well.
+    if (this.shared) {
+      throw new AantjeError(
+        'QUERY_FAILED',
+        'The files of a DuckDB database without DuckLake cannot be restricted for one session: its explorer and editors share it.',
+      );
+    }
     this.claim();
     try {
       let dataPath: unknown;
@@ -414,7 +435,7 @@ export class LiveSession implements SqlSession {
       } catch {
         // No such setting: nothing to allow.
       }
-      const allowed = [dataPath, this.temporary.temp_directory, extensions, ...directories]
+      const allowed = [dataPath, this.temporary?.temp_directory, extensions, ...directories]
         .filter((path): path is string => typeof path === 'string' && path !== '')
         .map((path) => path.replaceAll('\\', '/'));
       await this.connection.run(`SET allowed_directories = [${allowed.map(quoteLiteral).join(', ')}]`);
@@ -473,7 +494,11 @@ export class LiveSession implements SqlSession {
       // The engine drops an open transaction when its connection closes.
     } finally {
       this.inTransaction = 'none';
-      closeAll([this.parser, this.connection, this.instance], this.temporary);
+      try {
+        closeAll([this.parser, this.connection, this.instance], this.temporary);
+      } finally {
+        await this.shared?.release(this.invalidated);
+      }
     }
   }
 

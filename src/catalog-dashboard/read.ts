@@ -1,4 +1,5 @@
 import { open, stat } from 'node:fs/promises';
+import { notALake } from '../plain/reader';
 import type { CatalogReader } from '../catalog/model';
 import type { ConnectionProfile } from '../connections/profile';
 import type { CatalogFile, DashboardData } from './model';
@@ -52,6 +53,7 @@ export async function readDashboard(
   files: CatalogFileSystem = nodeFileSystem,
   now = new Date(),
 ): Promise<DashboardData> {
+  if (profile.kind === 'plain') throw notALake('The Catalog Dashboard');
   const database = await reader.catalogDatabase(profile.kind, signal);
   const file = await catalogFile(profile, files);
   const entries =

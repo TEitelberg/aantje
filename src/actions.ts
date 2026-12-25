@@ -8,7 +8,11 @@ import { connectionClosed } from './messages';
 
 // What the explorer commands compute; the VS Code side only asks the user and writes to the clipboard.
 
-/** The snapshot a connection shows; undefined while not connected. */
+/**
+ * The snapshot a connection shows; undefined while not connected. A DuckDB database without DuckLake has none: its
+ * latestSnapshot counts the reads of its catalog (#512), so that what caches by snapshot reads again after a refresh,
+ * and what shows a snapshot leaves it out there.
+ */
 export function shownSnapshot(state: ConnectionState): SnapshotId | undefined {
   return state.snapshot === 'latest' ? state.latestSnapshot : state.snapshot;
 }
@@ -44,6 +48,13 @@ export function qualifiedNameOf(ref: NodeRef): string | undefined {
       return qualifiedName(ref.schema.name, ref.table.name, ...ref.path);
     case 'viewColumn':
       return qualifiedName(ref.schema.name, ref.view.name, ref.column.name);
+    // An attached database is named with the database first: its names are not the connection's (#552).
+    case 'attached':
+      return qualifiedName(
+        ...[ref.database.name, ref.schemaName, ref.relation?.name, ref.column].filter(
+          (part): part is string => part !== undefined,
+        ),
+      );
     default:
       return undefined;
   }
@@ -61,6 +72,9 @@ export async function ddlOf(
     return undefined;
   }
   const { reader, snapshot } = catalogAt(tree, ref.connectionId, 'copy the DDL');
+  // A DuckDB database keeps the DDL of its tables, with the constraints and indexes that DuckLake does not have.
+  const kept = await reader.engineTableDdl?.(ref.schema.name, ref.table.name);
+  if (kept) return [kept.table, ...kept.indexes].join('\n');
   return createTableDdl(ref.schema.name, ref.table.name, await reader.columns(ref.table.id, snapshot));
 }
 

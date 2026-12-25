@@ -57,6 +57,7 @@ export async function openLookup(source: SqlCatalog): Promise<Lookup> {
   };
   const catalog: SqlCatalog = {
     lake: source.lake,
+    ...(source.plain === true ? { plain: true } : {}),
     schemas: () => safely(() => source.schemas()),
     entries: () => safely(() => source.entries()),
     columns: (schema, table) => safely(() => source.columns(schema, table)),

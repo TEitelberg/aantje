@@ -16,7 +16,7 @@ export type OpenSettings = Pick<
 /** Closes every handle even if one throws, removes the temporary files, then rethrows the first failure. */
 export function closeAll(
   handles: readonly ({ closeSync(): void } | undefined)[],
-  temporary: { readonly temp_directory: string },
+  temporary: { readonly temp_directory: string } | undefined,
 ): void {
   const failures: unknown[] = [];
   for (const handle of handles) {
@@ -26,7 +26,7 @@ export function closeAll(
       failures.push(failure);
     }
   }
-  removeTemporaryFiles(temporary);
+  if (temporary) removeTemporaryFiles(temporary);
   if (failures.length > 0) throw failures[0];
 }
 

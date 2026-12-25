@@ -11,7 +11,7 @@ interface CommentEnv {
 }
 
 const NESTED =
-  'DuckLake keeps comments on the top-level columns of a table only, not on the fields inside a column.';
+  'The catalog keeps comments on the top-level columns of a table only, not on the fields inside a column.';
 const LINE_BREAKS = 'Write a line break as \\n and a backslash as \\\\. Empty removes the comment.';
 
 // The comment as the user typed it; undefined when the input was cancelled.

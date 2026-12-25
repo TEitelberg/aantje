@@ -74,13 +74,12 @@ export function registerDependenciesCommand(env: DependenciesCommandEnv): vscode
         progress: `Reading the dependencies of "${profile.name}"...`,
         read: async (signal) => {
           const graph = await readGraph(reader, parser, snapshot, signal);
-          return (
-            (object
-              ? objectData(graph, profile.name, snapshot, { ...object, column })
-              : scope.kind === 'schema'
-                ? schemaData(graph, profile.name, snapshot, scope)
-                : lakeData(graph, profile.name, snapshot)) ?? null
-          );
+          const data = object
+            ? objectData(graph, profile.name, snapshot, { ...object, column })
+            : scope.kind === 'schema'
+              ? schemaData(graph, profile.name, snapshot, scope)
+              : lakeData(graph, profile.name, snapshot);
+          return data && profile.kind === 'plain' ? { ...data, plain: true as const } : (data ?? null);
         },
         title: (data) =>
           data.target === null

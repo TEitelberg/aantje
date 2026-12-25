@@ -1,6 +1,6 @@
 // The catalog that completion, hover and the name check read: one per connection, and the columns of its views once
 // the user trusted them.
-import type { CatalogReader, SnapshotId } from '../catalog/model';
+import type { CatalogReader, PlainCatalogFacts, SnapshotId } from '../catalog/model';
 import type { ConnectionProfile } from '../connections/profile';
 import { resolveViewColumns } from '../data/resolve';
 import type { DataAccessFactory } from '../data/resolve';
@@ -17,6 +17,8 @@ import type { ForeignCatalog, SqlCatalog, ViewColumnSource } from './catalog';
 export function catalogCache(source: {
   reader(connectionId: string): CatalogReader | undefined;
   snapshot(connectionId: string): SnapshotId | undefined;
+  /** What the explorer knows of a DuckDB database without DuckLake (#512); undefined for a lake. */
+  plain?(connectionId: string): PlainCatalogFacts | undefined;
   /** How the catalog of the connection binds its views; without it, views offer no columns. */
   views?(connectionId: string, signal: AbortSignal): ViewColumnSource;
   /** The catalogs of optional modules besides the lake, for completion; without it there are none. */
@@ -42,7 +44,10 @@ export function catalogCache(source: {
       if (hit?.reader === reader && hit.snapshot === snapshot) return hit.catalog;
       drop(connectionId);
       const dropped = new AbortController();
-      const own = catalogOfReader(reader, snapshot, 'lake', source.views?.(connectionId, dropped.signal));
+      const plain = source.plain?.(connectionId);
+      const own = plain
+        ? catalogOfReader(reader, snapshot, plain.catalog, undefined, true)
+        : catalogOfReader(reader, snapshot, 'lake', source.views?.(connectionId, dropped.signal));
       const catalog: SqlCatalog = source.foreign
         ? Object.assign(own, { foreign: () => source.foreign?.(connectionId) ?? Promise.resolve([]) })
         : own;

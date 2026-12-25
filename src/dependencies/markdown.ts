@@ -104,7 +104,7 @@ function lakeMarkdown(data: DependenciesData, text: string): string {
   return [
     reportHeadingLine('Dependencies', data.connection, scopeSchema(data.scope)),
     '',
-    `Read at snapshot @${data.snapshot}.`,
+    data.plain ? 'Read from the database.' : `Read at snapshot @${data.snapshot}.`,
     '',
     ...(note ? [note, ''] : []),
     ...markdownTable(
@@ -189,7 +189,7 @@ export function dependenciesMarkdown(data: DependenciesData, view?: Dependencies
       ? reportHeadingLine('Dependencies', data.connection, nameAt(data, start))
       : reportHeadingLine('Column Lineage', data.connection, lineageName(data, focus)),
     '',
-    `Read from ${markdownText(data.connection.replace(/\s+/g, ' ').trim())} at snapshot @${data.snapshot}.`,
+    `Read from ${markdownText(data.connection.replace(/\s+/g, ' ').trim())}${data.plain ? '' : ` at snapshot @${data.snapshot}`}.`,
     '',
     ...(note ? [note, ''] : []),
     ...markdownTable(

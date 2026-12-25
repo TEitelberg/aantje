@@ -12,7 +12,7 @@ import { traverse } from '../dependencies/model';
 import type { SqlParser } from '../dependencies/parser';
 import { readGraph } from '../dependencies/read';
 import { byName } from '../order';
-import { named, schemaOf, ToolError } from './catalog';
+import { answerSnapshot, atSnapshot, named, schemaOf, ToolError } from './catalog';
 import type { OpenCatalog } from './catalog';
 
 const text = z.string();
@@ -20,7 +20,10 @@ const note = z.string().nullable();
 
 export const OBJECTS = z.object({
   connection: text,
-  snapshot: z.number(),
+  snapshot: z
+    .number()
+    .nullable()
+    .describe('The DuckLake snapshot read; null for a DuckDB database without DuckLake.'),
   schemas: z.array(
     z.object({
       name: text,
@@ -84,7 +87,7 @@ export async function listObjects(
         .map((macro) => ({ name: macro.name, kind: macro.kind })),
     });
   }
-  return { connection: catalog.profile.name, snapshot, schemas: entries };
+  return { connection: catalog.profile.name, snapshot: answerSnapshot(catalog), schemas: entries };
 }
 
 const KIND = z.enum(NODE_KINDS);
@@ -130,7 +133,10 @@ const LINEAGE = z.object({
 
 export const DESCRIPTION = z.object({
   connection: text,
-  snapshot: z.number(),
+  snapshot: z
+    .number()
+    .nullable()
+    .describe('The DuckLake snapshot read; null for a DuckDB database without DuckLake.'),
   kind: KIND,
   schema: text,
   name: text,
@@ -210,7 +216,7 @@ async function findObject(
   const [first] = found;
   if (!first) {
     const what = kind ?? 'table, view or macro';
-    throw new ToolError(`The schema "${schema.name}" has no ${what} "${name}" at snapshot ${snapshot}.`);
+    throw new ToolError(`The schema "${schema.name}" has no ${what} "${name}"${atSnapshot(catalog)}.`);
   }
   if (found.length > 1) {
     const kinds = found.map((candidate) => KIND_WORD[candidate.kind]).join(' and ');
@@ -371,7 +377,7 @@ export async function describeObject(
   const start = graph.nodes.findIndex((node) => node.kind === kind && node.id === found.item.id);
   return {
     connection: catalog.profile.name,
-    snapshot: catalog.snapshot,
+    snapshot: answerSnapshot(catalog),
     kind,
     schema: schema.name,
     name: found.item.name,

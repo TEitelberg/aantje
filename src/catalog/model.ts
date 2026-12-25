@@ -1,12 +1,29 @@
 import type { ChangeAction, ChangeObject } from './changes';
+import type { DatabaseFiguresReader } from './figures';
 
 /** Id of a DuckLake snapshot (`ducklake_snapshot.snapshot_id`). */
 export type SnapshotId = number;
 
 export interface CatalogInfo {
-  /** Value of `ducklake_metadata.version`, e.g. "1.1". */
+  /** Value of `ducklake_metadata.version`, e.g. "1.1"; empty for a DuckDB database without DuckLake. */
   readonly specVersion: string;
+  /**
+   * The newest snapshot. A DuckDB database without DuckLake has no snapshots: it counts each open of its reader
+   * instead, so that what is cached by snapshot is read again after a refresh.
+   */
   readonly latestSnapshot: SnapshotId;
+  /** Set for a DuckDB database without DuckLake (#512): what the tree, the status bar and the tooltips show of it. */
+  readonly plain?: PlainCatalogFacts;
+}
+
+/** A DuckDB database without DuckLake, as its reader found it. */
+export interface PlainCatalogFacts {
+  /** The name DuckDB gives the database: the stem of the file, or `memory`. */
+  readonly catalog: string;
+  /** `version()` of the engine, e.g. `v2.0.1`. */
+  readonly version: string;
+  readonly inMemory: boolean;
+  readonly readOnly: boolean;
 }
 
 export interface SnapshotInfo {
@@ -882,5 +899,78 @@ export interface CatalogReader {
    * records no reads.
    */
   lastTableChanges(snapshot: SnapshotId, signal?: AbortSignal): Promise<TableChange[]>;
+  /**
+   * The DDL of a table as the engine keeps it, with its constraints, and its indexes; only a DuckDB database without
+   * DuckLake has it (#512). Undefined when the table is not there.
+   */
+  engineTableDdl?(schemaName: string, tableName: string): Promise<EngineTableDdl | undefined>;
+  /** The keys, checks and indexes of a table as DuckDB lists them; only a DuckDB database without DuckLake has them (#553). */
+  tableKeys?(schemaName: string, tableName: string): Promise<TableKeys>;
+  /**
+   * The other databases that are attached to the shared DuckDB of a DuckDB database without DuckLake (by a SQL document,
+   * Copy to Connection, Data Compare), and their schemas, tables, views and columns as DuckDB lists them (#552).
+   */
+  readonly attached?: AttachedReader;
+  /** The figures of a DuckDB database without DuckLake for its Database Dashboard (#556). */
+  readonly figures?: DatabaseFiguresReader;
   close(): Promise<void>;
+}
+
+export interface AttachedReader {
+  databases(): Promise<AttachedDatabase[]>;
+  schemas(database: string): Promise<AttachedSchema[]>;
+  /** The columns as DuckDB keeps them: a view is not bound. */
+  columns(database: string, schema: string, relation: string): Promise<AttachedColumn[]>;
+}
+
+/** A database of `duckdb_databases()` but `system`, `temp` and the database of the connection. */
+export interface AttachedDatabase {
+  readonly name: string;
+  /** `duckdb`, `ducklake`, `sqlite`, `postgres`, ... */
+  readonly type: string;
+  /** The file of a DuckDB database; null in memory and for the other types, whose path can hold a password. */
+  readonly path: string | null;
+  readonly readOnly: boolean;
+}
+
+export interface AttachedSchema {
+  readonly name: string;
+  readonly tables: readonly string[];
+  readonly views: readonly string[];
+}
+
+export interface AttachedColumn {
+  readonly name: string;
+  readonly type: string;
+  readonly nullable: boolean;
+}
+
+/** The constraints of a table but NOT NULL, which its columns show, and its indexes (`duckdb_constraints()`, `duckdb_indexes()`). */
+export interface TableKeys {
+  readonly constraints: readonly TableConstraint[];
+  readonly indexes: readonly TableIndex[];
+}
+
+export interface TableConstraint {
+  readonly name: string;
+  readonly type: 'PRIMARY KEY' | 'UNIQUE' | 'FOREIGN KEY' | 'CHECK';
+  readonly columns: readonly string[];
+  /** DuckDB's text of the constraint: `FOREIGN KEY (customer_id) REFERENCES shop.customers(id)`. */
+  readonly text: string;
+}
+
+export interface TableIndex {
+  readonly name: string;
+  readonly unique: boolean;
+  /** DuckDB's list of its expressions: `[a, b]`. */
+  readonly expressions: string;
+  /** Its `CREATE INDEX`, as DuckDB keeps it. */
+  readonly sql: string | null;
+  readonly comment: string | null;
+}
+
+/** What DuckDB keeps of a table: its `CREATE TABLE` and the `CREATE INDEX` of each of its indexes, each ending in `;`. */
+export interface EngineTableDdl {
+  readonly table: string;
+  readonly indexes: readonly string[];
 }

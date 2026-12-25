@@ -6,7 +6,7 @@ import type { RelationColumn } from '../data/types';
 import { isAantjeError, isAborted, userMessageOf } from '../errors';
 import type { FilesPort } from '../files/source';
 import { silentLogger } from '../log';
-import { byName } from '../order';
+import { limiter } from '../limiter';
 import type { Logger } from '../log';
 import type { IcebergRow } from '../iceberg/service';
 import type { McpHistory } from '../mcp/history';
@@ -20,18 +20,17 @@ import type { RecordFolder } from './histories';
 import { ModuleLevels } from './modules';
 import { filterDescription, ownFilter } from './filter';
 import type { Filters, TreeFilters } from './filter';
-import { readBelow, withFilter } from './levels';
+import { attachedFolder } from './attached-nodes';
+import { applyIcebergRow, icebergNode } from './iceberg-node';
+import { readBelow, schemaNodes } from './levels';
 import type { ViewReader } from './levels';
 import {
   connectionNodeId,
   connectionPresentation,
   folderId,
-  applyIcebergRow,
   folderNode,
   decorateTableNode,
-  icebergNode,
   messageNode,
-  schemaNode,
   snapshotLimitOf,
 } from './nodes';
 import type { ConnectionNotice, ConnectionState, TreeNode } from './refs';
@@ -41,6 +40,8 @@ export interface CatalogTreeDeps {
   profiles(): readonly ConnectionProfile[];
   /** A catalog that passed its check, with what the check read; the tree closes the reader. */
   open(profile: ConnectionProfile): Promise<OpenedCatalog>;
+  /** After Disconnect closed the reader: what the connection holds besides it (the DuckDB of a `plain` one) is let go. */
+  disconnected?: (connectionId: string) => Promise<void>;
   /** View columns as DuckDB resolves them (runs the view SQL); a rejection becomes a message node, retried after refresh. */
   viewColumns?: (
     connectionId: string,
@@ -226,6 +227,11 @@ export class CatalogTree {
     if (phase.status === 'connected') {
       this.logger.info(`Disconnected from "${conn.profile.name}".`);
       await this.closeReader(phase.reader);
+    }
+    try {
+      await this.deps.disconnected?.(connectionId);
+    } catch (error) {
+      this.logger.error(`Closing what "${conn.profile.name}" holds failed.`, error);
     }
   }
 
@@ -479,7 +485,9 @@ export class CatalogTree {
       const { reader, info } = await this.deps.open(profile);
       conn.phase = { status: 'connected', reader, info };
       this.logger.info(
-        `Connected to "${profile.name}" (DuckLake ${info.specVersion}, latest snapshot ${info.latestSnapshot}).`,
+        info.plain
+          ? `Connected to "${profile.name}" (DuckDB ${info.plain.version}, ${info.plain.inMemory ? 'in memory' : `database "${info.plain.catalog}"`}).`
+          : `Connected to "${profile.name}" (DuckLake ${info.specVersion}, latest snapshot ${info.latestSnapshot}).`,
       );
     } catch (error) {
       this.logger.error(`Cannot connect to "${profile.name}".`, error);
@@ -567,21 +575,30 @@ export class CatalogTree {
         : Promise.resolve([]);
     }
     const { viewColumns } = this.deps;
-    const columnsOfView: ViewReader | undefined =
-      viewColumns &&
-      ((schema, view, snapshot) =>
-        this.limitViewReads(() =>
-          // The cache may have been replaced while waiting.
-          cache.stale.signal.aborted
-            ? Promise.resolve([])
-            : viewColumns(node.ref.connectionId, schema, view, snapshot, cache.stale.signal),
-        ));
+    const { reader } = phase;
+    const plain = conn.profile.kind === 'plain';
+    const columnsOfView: ViewReader | undefined = plain
+      ? // A database keeps the columns of its views: reading them runs nothing (#512).
+        async (_schema, view, snapshot) =>
+          (await reader.columns(view.id, snapshot)).map(({ name, type, nullable }) => ({
+            name,
+            type,
+            nullable,
+          }))
+      : viewColumns &&
+        ((schema, view, snapshot) =>
+          this.limitViewReads(() =>
+            // The cache may have been replaced while waiting.
+            cache.stale.signal.aborted
+              ? Promise.resolve([])
+              : viewColumns(node.ref.connectionId, schema, view, snapshot, cache.stale.signal),
+          ));
     return readBelow(
       {
-        reader: phase.reader,
+        reader,
         snapshot: snapshotOf(conn.snapshot, phase.info),
         columnsOfView,
-        azure: isAzureLake(conn.profile),
+        flavor: isAzureLake(conn.profile) ? 'azure' : plain ? 'plain' : undefined,
         filters: this.filtersOf(conn.profile.id),
         module: (moduleNode) => this.optional.children(moduleNode, connectionOf(conn.profile)),
       },
@@ -604,18 +621,17 @@ export class CatalogTree {
       case 'error':
         return [messageNode(node, phase.error, 'error')];
       case 'connected': {
+        if (conn.profile.kind === 'plain') {
+          return this.readDatabase(conn, node, phase.reader, phase.info);
+        }
         // Connecting and refreshing check the copies to Iceberg again; the rows show the result when it is in.
         void this.deps.iceberg?.check(conn.profile.id);
         const [schemas, total] = await Promise.all([
           phase.reader.schemas(snapshotOf(conn.snapshot, phase.info)),
           this.snapshotCount(conn.profile, phase.reader),
         ]);
-        const filters = this.filtersOf(conn.profile.id);
         return [
-          ...schemas
-            .toSorted(byName)
-            .map((schema) => schemaNode(node, schema))
-            .map((schema) => withFilter(schema, ownFilter(filters, schema.ref))),
+          ...schemaNodes(node, schemas, this.filtersOf(conn.profile.id)),
           folderNode(node, {
             folder: 'snapshots',
             total,
@@ -635,6 +651,21 @@ export class CatalogTree {
     }
   }
 
+  /**
+   * A DuckDB database without DuckLake (#512): its schemas, the Files folder when it has folders, and the histories; no
+   * snapshots, copies to Iceberg or folders of the optional modules.
+   */
+  private async readDatabase(conn: Connection, node: TreeNode, reader: CatalogReader, info: CatalogInfo) {
+    const { profile } = conn;
+    const folders = profile.kind === 'plain' && (profile.fileRoots?.length ?? 0) > 0;
+    return [
+      ...schemaNodes(node, await reader.schemas(info.latestSnapshot), this.filtersOf(profile.id), true),
+      ...(await attachedFolder(reader, node, this.logger, profile.name)),
+      ...(this.deps.files && folders ? [folderNode(node, { folder: 'files' })] : []),
+      ...historyFolders(node, this.deps),
+    ];
+  }
+
   // Failing only drops the count: a catalog whose snapshots cannot be counted still shows its schemas.
   private async snapshotCount(
     profile: ConnectionProfile,
@@ -647,29 +678,6 @@ export class CatalogTree {
       return undefined;
     }
   }
-}
-
-function limiter(max: number): <T>(task: () => Promise<T>) => Promise<T> {
-  let running = 0;
-  const waiting: (() => void)[] = [];
-  return async (task) => {
-    if (running < max) {
-      running++;
-    } else {
-      await new Promise<void>((resolve) => waiting.push(resolve));
-    }
-    try {
-      return await task();
-    } finally {
-      // The next waiter takes over the finished task's slot.
-      const next = waiting.shift();
-      if (next) {
-        next();
-      } else {
-        running--;
-      }
-    }
-  };
 }
 
 function newCache(): Cache {
@@ -700,6 +708,7 @@ function stateOf({ phase, snapshot }: Connection): ConnectionState {
         specVersion: phase.info.specVersion,
         latestSnapshot: phase.info.latestSnapshot,
         snapshot,
+        ...(phase.info.plain === undefined ? {} : { plain: phase.info.plain }),
       };
     case 'error':
       return { status: 'error', snapshot, error: phase.error };

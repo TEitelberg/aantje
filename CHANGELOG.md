@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.4.2] - 2026-12-25
+
+Also in this release: DuckDB databases without DuckLake as connections of their own, a demo database and a demo lake, questions about the data in GitHub Copilot or Claude Code through aantje's MCP server, Create Notebook on files, and a new icon for the query histories.
+
+- **DuckDB without DuckLake.** A new kind of connection, **DuckDB (without DuckLake)**, opens a `.duckdb` file or a database in memory, with folders whose CSV, Parquet and JSON files it reads in place.
+  - **One database per connection.** The explorer, every SQL editor of the connection and its data features share one DuckDB of it. A table that one document creates is in the tree and in every other document at once, and no editor disconnects the explorer. Read-only applies to the whole connection.
+  - **The explorer** shows the schemas, tables, views and macros with their columns and comments, from DuckDB's own catalog functions; Copy DDL and Script as CREATE take the DDL that DuckDB keeps, with keys, checks, indexes and ENUMs.
+  - **Constraints and Indexes** below a table list its primary key, unique, foreign key and check constraints, and its indexes with Script as CREATE and DROP.
+  - **Attached Databases** lists the databases that a SQL document, Copy to Connection or Data Compare attached to the DuckDB of the connection, with their schemas, tables, views and columns.
+  - **Database Dashboard** in the Reports submenu shows the file and its free blocks, the write-ahead log with a CHECKPOINT script, the memory of its DuckDB, its tables, views, macros, indexes, constraints and sequences from DuckDB's own functions, and how DuckDB stores a table that you click.
+  - **What works there:** Select Top 1000 Rows, Column Statistics, Export, Preview File and the import of files, Script as, Generate Scripts, Show Details, Dependencies, Search Data, Rename, Edit Comment, the templates that need no DuckLake, Schema Compare, Data Compare, Copy to Connection between the database and a lake, and Create Notebook.
+  - **Save Database As...** copies the open database into a new DuckDB file, so a database in memory keeps what it holds; Disconnect of a database in memory with tables asks first.
+  - **Entra sign-in to the storage.** The database renews the Entra token of its Azure or OneLake folders every ten minutes while it is open, as the SQL sessions of a lake do.
+  - What only a DuckLake has (snapshots, time travel, data files, maintenance, the reports of the lake, Sync to Iceberg) is not offered.
+- **Add DuckDB Demo Connection** in the explorer builds the demo database Oog Shop (customers, products, orders, a gold layer of views and macros) with a folder of Parquet, CSV and JSON files from a script in the extension, connects it and opens a document of queries on it. Run again, it offers Open or Reset.
+- **Add DuckLake Demo Connection** builds the same shop as a DuckLake whose catalog is a DuckDB file, in the global storage of the extension, in a few seconds.
+  - **Its history:** each step is a snapshot with an author and a commit message: the tables, the master data, the orders of each quarter, the returns, the star schema, then a price raise, the removal of the cancelled orders and a new column. Snapshots, Show Changes, time travel, Compare and the Files folder have something to show.
+  - The orders are partitioned by year and month, the order lines and the fact table are sorted.
+  - The connection is read-only. It opens with a document of queries on the snapshots, a table at an earlier snapshot, the rows a snapshot changed, the data files and the reports, and a change of your own with a commit message. Run again, it offers Open or Reset.
+- **Questions about the data in GitHub Copilot or Claude Code**, the assistant you already have in VS Code:
+  - **Ask aantje...** on a connection, schema, table or view, **Ask aantje about This Query** in the SQL editor, and **Ask aantje to Fix** and **Ask aantje to Explain** on a run open Copilot's chat or Claude Code with the question prepared in the input; nothing is sent until you send it. `aantje.assistant` chooses between them; with both installed, aantje asks once.
+  - **`editor_context`** tells the assistant what the SQL editor that you worked in last shows: the connection, its mode, the selection or the statement at the cursor, and the last run with its errors. Rows only as `aantje.mcp.maxRows` allows, secrets masked as in the Query History.
+  - **`run_in_editor`** opens the SQL of the assistant in a new SQL editor of the connection and runs it there only after your yes in a dialog of VS Code. The mode of the editor, its questions and the rights in the system decide what may run.
+  - **`function_help`** gives the functions of DuckDB and of the loaded extensions with their overloads, parameters, return types, descriptions and examples, and similar names when nothing matches.
+  - **The skills `ask-data` and `load-files`** come with the extension to Copilot's chat, and to Claude Code as the MCP prompts `ask_data` and `load_files`. `ask-data` goes from the tables and their comments through `explain` to a checked query; `load-files` looks at CSV, Parquet or JSON files with `sniff_csv`, `DESCRIBE` and `parquet_schema`, proposes a table and hands `CREATE TABLE ... AS` to `run_in_editor`. `list_connections` names the folders of a DuckDB database without DuckLake.
+  - **`show_result` (preview)** shows the result of a query that reads as a table in the chat, with More rows and Open in SQL Editor, in GitHub Copilot with `chat.mcp.apps.enabled`; an assistant whose chat renders no MCP Apps does not get it. The model gets the columns, and rows only up to `aantje.mcp.maxRows`.
+  - **Claude Code in a window without a folder** now finds the aantje of its own window when several windows are open.
+- **Create Notebook:**
+  - On a table or view it asks for pandas or Polars: the query cell returns a pandas or a Polars DataFrame. The last choice comes first.
+  - On a file or folder of the Files folder it is a submenu: **Explore with DuckDB** shows the columns, a summary and the first rows; **Load with pandas** and **Load with Polars** read the source into a DataFrame, Polars with its own readers (also Hive folders, JSON and Excel); **Load into DuckDB Database...** (below a DuckDB database without DuckLake) and **Load into DuckLake...** (below a lake, in one snapshot with a commit message) create a new table. A remote file is read with the storage of the connection; the notebooks hold no secret.
+- **Query History** and **MCP Query History** have a history icon instead of the folder.
+- **Renamed:** Connect to DuckLake and Execute Query on DuckLake in the SQL editor are now **Connect** and **Execute Query**, for every kind of connection.
+- Updated: the AWS SDK clients for S3 and CloudFormation and the RDS signer (3.1185) and for RDS and STS (3.1194), sql.js 1.17.0, which reads SQLite catalogs, sql-formatter 15.10.1, hono 4.13.28 in the MCP server, and semver 7.8.6 and parse5 8.1.1 in the tools of the build (aantje itself bundles neither). New: `@modelcontextprotocol/ext-apps` 1.7.5 for the page of `show_result`.
+
 ## [0.4.1] - 2026-12-05
 
 There is no release 0.4.0: its build was replaced before it was published, by this one with the updated dependencies.

@@ -17,30 +17,36 @@ export const rowKind = (row: Row): RowKind =>
 export const rowKey = (row: Row): string => `${rowKind(row)}:${row.id}`;
 
 // The actions of a row by its kind: what the menu of its node in the tree offers.
+// `lake`: only a DuckLake has it, not a DuckDB database without DuckLake (#512).
 const ROW_ACTIONS: readonly {
   readonly id: Exclude<DetailsActionId, 'copy'>;
   readonly label: string;
   readonly kinds: readonly RowKind[];
+  readonly lake?: true;
 }[] = [
   { id: 'showInTree', label: 'Show in Tree', kinds: ['table', 'view', 'macro'] },
   { id: 'preview', label: 'Select Top 1000 Rows', kinds: ['table', 'view'] },
-  { id: 'showStatistics', label: 'Statistics', kinds: ['table'] },
-  { id: 'showSchemaHistory', label: 'Schema History', kinds: ['table'] },
+  { id: 'showStatistics', label: 'Statistics', kinds: ['table'], lake: true },
+  { id: 'showSchemaHistory', label: 'Schema History', kinds: ['table'], lake: true },
   { id: 'showDependencies', label: 'Dependencies', kinds: ['table', 'view', 'macro'] },
-  { id: 'scriptMerge', label: MAINTENANCE_LABEL.merge, kinds: ['table'] },
-  { id: 'scriptRewrite', label: MAINTENANCE_LABEL.rewrite, kinds: ['table'] },
-  { id: 'scriptFlush', label: MAINTENANCE_LABEL.flush, kinds: ['table'] },
+  { id: 'scriptMerge', label: MAINTENANCE_LABEL.merge, kinds: ['table'], lake: true },
+  { id: 'scriptRewrite', label: MAINTENANCE_LABEL.rewrite, kinds: ['table'], lake: true },
+  { id: 'scriptFlush', label: MAINTENANCE_LABEL.flush, kinds: ['table'], lake: true },
 ];
 
 /** The box of the selected row with the buttons of its actions; a hint while none is selected. */
-function selectionBox(row: Row | undefined, act: (action: DetailsActionId, row: Row) => void): HTMLElement {
+function selectionBox(
+  row: Row | undefined,
+  plain: boolean,
+  act: (action: DetailsActionId, row: Row) => void,
+): HTMLElement {
   if (!row) return note('Select a row by its name to see what you can do with it.');
   const name = `${row.schema}.${row.name}`;
   const box = el('div', 'selection');
   const actions = el('div', 'actions');
   actions.append(
-    ...ROW_ACTIONS.filter(({ kinds }) => kinds.includes(rowKind(row))).map(({ id, label }) =>
-      actionButton(label, () => act(id, row), `${label} of ${name}`),
+    ...ROW_ACTIONS.filter(({ kinds, lake }) => kinds.includes(rowKind(row)) && !(plain && lake)).map(
+      ({ id, label }) => actionButton(label, () => act(id, row), `${label} of ${name}`),
     ),
   );
   box.append(el('h3', undefined, name), actions);
@@ -110,6 +116,7 @@ export function listChildren(
   const children = [
     selectionBox(
       rows.find((row) => rowKey(row) === selected),
+      data.plain === true,
       on.act,
     ),
     rows.length === 0

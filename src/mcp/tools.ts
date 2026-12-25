@@ -7,15 +7,19 @@ import type { DataAccess } from '../data/types';
 import type { SqlParser } from '../dependencies/parser';
 import { answer, CONNECTION, SCHEMA } from './answer';
 import type { AnswerEnv } from './answer';
-import { openCatalog } from './catalog';
+import { openCatalog, openLake } from './catalog';
 import type { CatalogSource } from './catalog';
+import { registerEditorTools } from './editor-tools';
+import type { EditorPort } from './editor-tools';
 import { registerExecuteTools } from './execute-tools';
 import type { ExecuteToolsEnv } from './execute-tools';
+import { registerFunctionHelp } from './function-help';
 import { registerIcebergTools } from './iceberg';
 import type { IcebergToolsEnv } from './iceberg';
 import { optionalMcp } from '../optional/mcp';
 import { describeObject, DESCRIPTION, listObjects, OBJECT_KINDS, OBJECTS } from './objects';
 import { registerNotes, registerPrompts } from './prompts';
+import { registerShowResult } from './show-result';
 import { ADVICE, maintenanceAdvice, STATISTICS, tableStatistics } from './reports';
 
 export interface McpCatalogEnv extends CatalogSource, AnswerEnv {
@@ -28,6 +32,14 @@ export interface McpCatalogEnv extends CatalogSource, AnswerEnv {
   readonly execute?: ExecuteToolsEnv;
   /** The state of the syncs to Iceberg, and the request of a sync that the user confirms in VS Code. */
   readonly iceberg?: IcebergToolsEnv;
+  /** The SQL editors of VS Code, for editor_context and run_in_editor; needs `execute`. */
+  readonly editors?: EditorPort;
+  /** The guide of the ask_data prompt (`skills/ask-data/SKILL.md`); without it there is no such prompt. */
+  readonly askData?: () => string | undefined;
+  /** The guide of the load_files prompt (`skills/load-files/SKILL.md`); without it there is no such prompt. */
+  readonly loadFiles?: () => string | undefined;
+  /** The page of show_result (dist/mcp-app.html); without it there is no show_result. */
+  readonly resultApp?: () => string | undefined;
 }
 
 const CONNECTIONS = z.object({
@@ -37,9 +49,15 @@ const CONNECTIONS = z.object({
       kind: z
         .string()
         .describe(
-          'postgres, sqlite, duckdb or quack for a DuckLake; the name of the module for a connection of a module.',
+          'postgres, sqlite, duckdb or quack for a DuckLake; plain for a DuckDB database without DuckLake (a file or one in memory); the name of the module for a connection of a module.',
         ),
       connected: z.boolean(),
+      folders: z
+        .array(z.string())
+        .optional()
+        .describe(
+          'The folders of the Files folder of a DuckDB database without DuckLake, where its files are.',
+        ),
     }),
   ),
 });
@@ -55,7 +73,7 @@ export function registerCatalogTools(server: McpServer, shared: McpCatalogEnv): 
     {
       title: 'List connections',
       description:
-        'The DuckLake connections of aantje: name, kind of catalog, and whether the explorer has it connected. The other tools work only on connected connections. Never returns a password, token or key.',
+        'The connections of aantje, DuckLake catalogs and DuckDB databases without DuckLake: name, kind, whether the explorer has it connected, and the folders of the files of a DuckDB database. The other tools work only on connected connections. Never returns a password, token or key.',
       inputSchema: z.object({}),
       outputSchema: CONNECTIONS,
       annotations: READ_ONLY,
@@ -67,6 +85,10 @@ export function registerCatalogTools(server: McpServer, shared: McpCatalogEnv): 
             name: profile.name,
             kind: profile.kind,
             connected: env.catalog(profile.id) !== undefined,
+            // Where the files of a DuckDB database are, for the skill load-files (#558); a folder holds no secret.
+            ...(profile.kind === 'plain' && profile.fileRoots?.length
+              ? { folders: [...profile.fileRoots] }
+              : {}),
           })),
           // A connection of a module has no lake to connect: its tools open its session when they need it.
           ...(env.modules?.() ?? []).map((connection) => ({
@@ -134,7 +156,7 @@ export function registerCatalogTools(server: McpServer, shared: McpCatalogEnv): 
     },
     (args, { signal }) =>
       answer(env, { tool: 'table_statistics', connection: args.connection, args }, async () =>
-        tableStatistics(await openCatalog(env, args.connection), args, signal),
+        tableStatistics(await openLake(env, args.connection, 'table_statistics'), args, signal),
       ),
   );
 
@@ -153,13 +175,25 @@ export function registerCatalogTools(server: McpServer, shared: McpCatalogEnv): 
     },
     (args, { signal }) =>
       answer(env, { tool: 'maintenance_advice', connection: args.connection, args }, async () => {
-        const catalog = await openCatalog(env, args.connection);
+        const catalog = await openLake(env, args.connection, 'maintenance_advice');
         const access = await env.dataAccess(catalog.profile);
         return maintenanceAdvice(catalog, access, args.schema, env.now?.() ?? new Date(), signal);
       }),
   );
 
-  if (env.execute) registerExecuteTools(server, { ...env, ...env.execute });
+  if (env.execute) {
+    registerExecuteTools(server, { ...env, ...env.execute });
+    registerFunctionHelp(server, { ...env, ...env.execute });
+    if (env.resultApp) registerShowResult(server, { ...env, ...env.execute, resultApp: env.resultApp });
+    if (env.editors) {
+      registerEditorTools(server, {
+        ...env,
+        port: env.editors,
+        tokenizer: env.execute.tokenizer,
+        sampleRows: env.execute.sampleRows,
+      });
+    }
+  }
   if (env.iceberg) registerIcebergTools(server, { ...env, ...env.iceberg });
   // The tools of the optional modules; none in a build without one. They are registered when a session starts: a module
   // that fails there loses its tools, not the session.
@@ -168,6 +202,6 @@ export function registerCatalogTools(server: McpServer, shared: McpCatalogEnv): 
   } catch (error) {
     env.log.error('MCP: an optional module could not register its tools.', error);
   }
-  registerPrompts(server);
+  registerPrompts(server, { askData: env.askData, loadFiles: env.loadFiles });
   registerNotes(server);
 }

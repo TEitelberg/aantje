@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>aantje result</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: var(--font-sans, system-ui, sans-serif);
+        font-size: var(--font-text-sm-size, 13px);
+        color: var(--color-text-primary, CanvasText);
+        background: var(--color-background-primary, Canvas);
+      }
+      body {
+        margin: 0;
+        padding: 8px;
+      }
+      h1 {
+        font-size: var(--font-heading-sm-size, 14px);
+        margin: 0 0 4px;
+      }
+      #status {
+        color: var(--color-text-secondary, GrayText);
+        margin-bottom: 6px;
+      }
+      .scroll {
+        max-height: 360px;
+        overflow: auto;
+        border: 1px solid var(--color-border-primary, #8884);
+        border-radius: var(--border-radius-sm, 4px);
+      }
+      table {
+        border-collapse: collapse;
+        width: max-content;
+        min-width: 100%;
+        font-family: var(--font-mono, ui-monospace, monospace);
+      }
+      th,
+      td {
+        padding: 2px 8px;
+        border-bottom: 1px solid var(--color-border-secondary, #8882);
+        text-align: left;
+        white-space: nowrap;
+      }
+      th {
+        position: sticky;
+        top: 0;
+        background: var(--color-background-secondary, Canvas);
+      }
+      td.number {
+        text-align: right;
+      }
+      td.null {
+        color: var(--color-text-tertiary, GrayText);
+        font-style: italic;
+      }
+      .actions {
+        display: flex;
+        gap: 6px;
+        margin-top: 6px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1 id="title">aantje</h1>
+    <div id="status">Waiting for the result...</div>
+    <div class="scroll">
+      <table>
+        <thead id="head"></thead>
+        <tbody id="body"></tbody>
+      </table>
+    </div>
+    <div class="actions">
+      <button id="more" hidden>More rows</button>
+      <button id="open" hidden>Open in SQL Editor</button>
+    </div>
+    <script>
+      /*APP*/
+    </script>
+  </body>
+</html>

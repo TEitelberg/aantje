@@ -1,6 +1,7 @@
 import type { DataAccess } from '../data/types';
 import { addOnRefusal, addOnSecrets, applyAddOns } from '../sql/editor-session';
 import type { SessionAddOn } from '../sql/editor-session';
+import { openPlainSession } from '../sql/plain-session';
 import { openSqlSession } from '../sql/session';
 import type { SqlSession } from '../sql/session';
 
@@ -29,4 +30,15 @@ export async function openMcpSession(
   // data of the lake, whatever the statement names (#458).
   if (restrictFiles) await session.restrictFiles();
   return session;
+}
+
+/**
+ * The session of the MCP tools on a DuckDB connection without DuckLake (#512): two connections of the connection's shared
+ * database, as a SQL editor has. The database belongs to the explorer and the editors too, so the session can neither be
+ * read-only on its own nor refuse files (`restrictFiles` would refuse them in every editor): the tools run only a statement
+ * that reads, check what it reaches, and refuse to run while `aantje.mcp.maxRows` is 0. No module adds to it.
+ */
+export async function openMcpPlainSession(access: DataAccess, invalidated: () => void): Promise<SqlSession> {
+  if (!access.plainDatabase) throw new Error('The DuckDB database of the connection is not there.');
+  return openPlainSession({ lease: await access.plainDatabase(), invalidated });
 }

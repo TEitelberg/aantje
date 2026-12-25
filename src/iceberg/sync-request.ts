@@ -34,10 +34,6 @@ export type RequestedSync =
   | { readonly kind: 'failed'; readonly message: string }
   | { readonly kind: 'uncovered' };
 
-/** The question of a request says where it comes from: the user did not start it in VS Code. */
-export const askedByAssistant = (message: string): string =>
-  `An assistant asks through aantje's MCP server: ${message}`;
-
 const isSource = (value: unknown): value is CopySource =>
   isObject(value) &&
   (value.kind === 'lake' ||

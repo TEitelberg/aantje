@@ -68,7 +68,7 @@ export function macroTemplate(schemaName: string): string {
   return blocks([
     [
       '-- Two examples of a macro in this schema. They run as they are in a read/write SQL session; replace them with your own.',
-      '-- A macro is a named SQL expression or query. DuckLake stores no Python or compiled functions.',
+      '-- A macro is a named SQL expression or query. The catalog stores no Python or compiled functions.',
       '-- CREATE MACRO fails when the schema has a macro of that name; the script of an existing macro uses CREATE OR REPLACE.',
     ],
     scalarMacroBlock(schemaName),

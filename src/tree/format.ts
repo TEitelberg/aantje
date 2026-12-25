@@ -4,12 +4,15 @@ import type {
   MacroInfo,
   MacroParameter,
   PartitionColumn,
+  PlainCatalogFacts,
   PartitioningInfo,
   ResolvedChange,
   SchemaInfo,
   SnapshotInfo,
   SortExpression,
   SortOrderInfo,
+  TableConstraint,
+  TableIndex,
   TableInfo,
   TagEntry,
   ViewInfo,
@@ -39,10 +42,17 @@ export function connectionDescription(kind: ConnectionKind, state: ConnectionSta
     case 'error':
       return `${kind} · connection failed`;
     case 'connected':
-      return [kind, state.specVersion && `DuckLake ${state.specVersion}`, snapshotLabel(state)]
-        .filter(Boolean)
-        .join(' · ');
+      return state.plain
+        ? [kind, ...plainFacts(state.plain)].join(' · ')
+        : [kind, state.specVersion && `DuckLake ${state.specVersion}`, snapshotLabel(state)]
+            .filter(Boolean)
+            .join(' · ');
   }
+}
+
+/** A DuckDB database without DuckLake: the engine, and where the database is when it is not in a file (#512). */
+export function plainFacts(plain: PlainCatalogFacts): string[] {
+  return [`DuckDB ${plain.version}`, ...(plain.inMemory ? ['in memory'] : [])];
 }
 
 export function connectionTooltip(
@@ -55,10 +65,14 @@ export function connectionTooltip(
       ? `Server: ${inlineCode(`${profile.host}:${profile.port}/${profile.database}`)}`
       : profile.kind === 'quack'
         ? `Server: ${inlineCode(`${profile.host}:${profile.port}`)}`
-        : `File: ${inlineCode(profile.path)}`,
+        : profile.path === undefined
+          ? 'Database: in memory'
+          : `File: ${inlineCode(profile.path)}`,
     ...(profile.environment === undefined ? [] : [`Environment: ${markdownText(profile.environment.label)}`]),
   ];
-  if (state.status === 'connected') {
+  if (state.status === 'connected' && state.plain) {
+    facts.push(`Engine: DuckDB ${state.plain.version}`, `Database: ${inlineCode(state.plain.catalog)}`);
+  } else if (state.status === 'connected') {
     if (state.specVersion) {
       facts.push(`DuckLake specification: ${state.specVersion}`);
     }
@@ -173,6 +187,46 @@ export function macroTooltip(schema: SchemaInfo, macro: MacroInfo): string {
 
 export function partitioningTooltip(partitioning: PartitioningInfo): string {
   return `Partitioning since snapshot @${partitioning.beginSnapshot}.`;
+}
+
+// The icon of each kind of constraint (#553).
+const CONSTRAINT_ICONS: Readonly<Record<TableConstraint['type'], string>> = {
+  'PRIMARY KEY': 'key',
+  UNIQUE: 'symbol-key',
+  'FOREIGN KEY': 'references',
+  CHECK: 'check',
+};
+
+/** A key or check of a table of a DuckDB database without DuckLake: its name, kind and columns, and DuckDB's text. */
+export function constraintDetail(
+  schema: SchemaInfo,
+  table: TableInfo,
+  constraint: TableConstraint,
+): TreeDetail {
+  return {
+    label: constraint.name,
+    description:
+      constraint.type === 'CHECK' ? constraint.text : `${constraint.type} (${constraint.columns.join(', ')})`,
+    tooltip: blocks(
+      inlineCode(`${schema.name}.${table.name}.${constraint.name}`),
+      codeBlock(constraint.text, 'sql'),
+    ),
+    icon: CONSTRAINT_ICONS[constraint.type],
+  };
+}
+
+/** An index of a table of a DuckDB database without DuckLake: its name, its expressions and its `CREATE INDEX`. */
+export function indexDetail(schema: SchemaInfo, table: TableInfo, index: TableIndex): TreeDetail {
+  return {
+    label: index.name,
+    description: `${index.unique ? 'UNIQUE ' : ''}${index.expressions}`,
+    tooltip: blocks(
+      `${inlineCode(`${schema.name}.${index.name}`)} on ${inlineCode(table.name)}`,
+      ...(index.comment === null ? [] : [markdownText(index.comment)]),
+      ...(index.sql === null ? [] : [codeBlock(index.sql, 'sql')]),
+    ),
+    icon: 'list-ordered',
+  };
 }
 
 export function partitionDetail(schema: SchemaInfo, table: TableInfo, column: PartitionColumn): TreeDetail {

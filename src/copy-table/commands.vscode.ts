@@ -16,6 +16,7 @@ import { cancellable } from '../progress.vscode';
 import type { Side } from '../schema-compare/tables';
 import type { CatalogTree } from '../tree/model';
 import type { TreeNode } from '../tree/refs';
+import { plainSourceProblem } from '../plain/attach';
 import { copyTableScript } from './script';
 import type { CopiedRelation, CopyMode } from './script';
 
@@ -29,6 +30,12 @@ export interface CopyEnv {
 }
 
 const COMMAND = 'aantje.copyToConnection';
+
+/** The alias of a lake that a DuckDB document without DuckLake writes to (#512). */
+const TARGET_ALIAS = 'target_lake';
+
+/** The alias of the source in the document of the target: a lake, or the file of a DuckDB database without DuckLake. */
+const sourceAlias = (plain: unknown): string => (plain === undefined ? SOURCE_ALIAS : 'source_db');
 const GOAL = 'copy a table to a connection';
 
 /** The table or view of the node, in the schema and connection it belongs to. */
@@ -195,11 +202,27 @@ async function copyToConnection(
       placeholder: 'How the rows go into the target',
     }));
   if (!from || !target || !mode) return;
+  const other = target.connectionId !== source.connectionId;
+  const plainSource = env.tree.state(source.connectionId).plain;
+  // A DuckDB database without DuckLake is read in its own database: another one can attach only its file, read-only.
+  const problem =
+    other && target.plain && plainSource
+      ? plainSourceProblem(from.connectionName, {
+          inMemory: plainSource.inMemory,
+          heldWritable: !plainSource.readOnly,
+        })
+      : undefined;
+  if (problem !== undefined) {
+    void vscode.window.showWarningMessage(problem);
+    return;
+  }
   const into = catalogAt(env.tree, target.connectionId, GOAL, target.connectionName).reader;
   const latest = env.tree.state(target.connectionId).latestSnapshot ?? target.snapshot;
   const place = await pickPlace(into, latest, mode.value, source);
   if (!place) return;
-  const other = target.connectionId !== source.connectionId;
+  // No session of a lake can open a DuckDB database without DuckLake: the document of such a source has the lake attached
+  // read/write instead (#512).
+  const onSource = other && plainSource !== undefined && !target.plain;
   const { script, dataPath } = await cancellable('Writing the copy script...', async () => ({
     script: await copyTableScript(
       {
@@ -207,22 +230,35 @@ async function copyToConnection(
           connectionName: from.connectionName,
           schema: source.schema.name,
           name: source.name,
-          snapshot,
+          snapshot: plainSource ? undefined : snapshot,
           relation: await copiedRelation(reader, snapshot, source),
         },
-        // Every connection of aantje is a DuckLake.
-        target: { connectionName: target.connectionName, ...place, lake: true },
+        target: {
+          connectionName: target.connectionName,
+          ...place,
+          lake: !target.plain,
+          ...(onSource ? { alias: TARGET_ALIAS } : {}),
+        },
         mode: mode.value,
-        sourceAlias: other ? SOURCE_ALIAS : undefined,
+        sourceAlias: onSource ? plainSource.catalog : other ? sourceAlias(plainSource) : undefined,
       },
       tokenize,
     ),
-    dataPath: globalValue(await reader.metadata(), 'data_path'),
+    dataPath: globalValue(await (onSource ? into : reader).metadata(), 'data_path'),
   }));
+  if (onSource) {
+    await env.actions.openSql(source.connectionId, script, {
+      connectionId: target.connectionId,
+      alias: TARGET_ALIAS,
+      dataPath,
+      writable: true,
+    });
+    return;
+  }
   await env.actions.openSql(
     target.connectionId,
     script,
-    other ? { connectionId: source.connectionId, alias: SOURCE_ALIAS, dataPath } : undefined,
+    other ? { connectionId: source.connectionId, alias: sourceAlias(plainSource), dataPath } : undefined,
   );
 }
 

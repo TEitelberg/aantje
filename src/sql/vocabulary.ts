@@ -143,24 +143,45 @@ export async function loadVocabulary(
      ORDER BY function_name, function_type, len(parameters)`,
   );
 
+  const functions = groupFunctions([...rows, ...(more?.rows ?? [])], more?.positional);
+  // The service loads no extension, so DuckDB does not list them.
+  for (const fn of GLOBAL_LAKE_FUNCTIONS) functions.set(fn.name, fn);
+  return {
+    keywords,
+    reserved: new Set(
+      keywords.filter(({ category }) => category !== 'unreserved').map(({ name }) => name.toLowerCase()),
+    ),
+    functions,
+    lakeFunctions: new Map(LAKE_FUNCTIONS.map((fn) => [fn.name, fn])),
+    types,
+    settings,
+  };
+}
+
+/**
+ * The rows of `FUNCTION_COLUMNS` grouped by lower-case name, with the overloads that differ: the vocabulary of the
+ * language service and `function_help` of the MCP server. `positional` is the number of positional parameters of a table
+ * function that also takes named ones, beyond those that DuckDB's own functions have (`POSITIONAL_PARAMETERS`).
+ */
+export function groupFunctions(
+  rows: readonly (readonly unknown[])[],
+  positional?: Readonly<Record<string, number>>,
+): Map<string, FunctionInfo> {
   const builders = new Map<string, Builder>();
-  for (const [name, type, description, examples, returns, parameters, parameterTypes, varargs] of [
-    ...rows,
-    ...(more?.rows ?? []),
-  ]) {
+  for (const [name, type, description, examples, returns, parameters, parameterTypes, varargs] of rows) {
     const key = text(name).toLowerCase();
     const kind = KINDS[text(type)] ?? 'scalar';
     const typesOf = texts(parameterTypes);
     // DuckDB lists the named parameters of a table function after the positional ones without marking them.
-    const positional =
-      kind === 'table' ? (POSITIONAL_PARAMETERS[key] ?? more?.positional[key] ?? Infinity) : Infinity;
+    const positionalCount =
+      kind === 'table' ? (POSITIONAL_PARAMETERS[key] ?? positional?.[key] ?? Infinity) : Infinity;
     const overload: Overload = {
       parameters: texts(parameters).map((parameter, index): Parameter => {
         const declared = typesOf[index];
         return {
           name: parameter,
           type: declared === undefined || declared === '' ? 'ANY' : declared,
-          ...(index >= positional ? { named: true } : {}),
+          ...(index >= positionalCount ? { named: true } : {}),
         };
       }),
       returns: optional(returns),
@@ -192,16 +213,5 @@ export async function loadVocabulary(
   for (const [key, { signatures: _signatures, ...builder }] of builders) {
     functions.set(key, { ...builder, qualified: false, procedure: false, lakeArgument: false });
   }
-  // The service loads no extension, so DuckDB does not list them.
-  for (const fn of GLOBAL_LAKE_FUNCTIONS) functions.set(fn.name, fn);
-  return {
-    keywords,
-    reserved: new Set(
-      keywords.filter(({ category }) => category !== 'unreserved').map(({ name }) => name.toLowerCase()),
-    ),
-    functions,
-    lakeFunctions: new Map(LAKE_FUNCTIONS.map((fn) => [fn.name, fn])),
-    types,
-    settings,
-  };
+  return functions;
 }

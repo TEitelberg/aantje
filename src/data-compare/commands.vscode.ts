@@ -8,6 +8,7 @@ import type { CatalogReader } from '../catalog/model';
 import type { ConnectionProfile } from '../connections/profile';
 import type { DataActions } from '../data/commands.vscode';
 import { pickMany, pickOne } from '../pick.vscode';
+import { plainSourceProblem } from '../plain/attach';
 import { cancellable } from '../progress.vscode';
 import { tableItems } from '../schema-compare/picks';
 import type { Picked } from '../schema-compare/picks';
@@ -26,7 +27,7 @@ import {
   sideText,
   countsText,
 } from './model';
-import type { ColumnMatch, CompareCounts, CompareSide } from './model';
+import type { ColumnMatch, ColumnPlan, CompareCounts, CompareSide } from './model';
 import { compareTables } from './read';
 import type { ReadSide } from './read';
 import { updateScript } from './script';
@@ -60,7 +61,24 @@ const compareSide = ({ side, table }: PickedTable): CompareSide => ({
   schema: table.schemaName,
   table: table.name,
   snapshot: side.snapshot,
+  ...(side.plain ? { plain: true as const } : {}),
 });
+
+/** The alias of a lake that a DuckDB document without DuckLake writes to (#512). */
+const TARGET_ALIAS = 'target_lake';
+
+/**
+ * Why two DuckDB databases without DuckLake cannot be compared (#512): the compare runs in the target's, which can attach
+ * the source only as a file that no database of this window holds read/write.
+ */
+function plainPairProblem(env: DataCompareEnv, source: Side, target: Side): string | undefined {
+  const facts = env.tree.state(source.connectionId).plain;
+  if (source.connectionId === target.connectionId || !target.plain || !facts) return undefined;
+  return plainSourceProblem(source.connectionName, {
+    inMemory: facts.inMemory,
+    heldWritable: !facts.readOnly,
+  });
+}
 
 async function readSide(env: DataCompareEnv, picked: PickedTable): Promise<ReadSide> {
   const profile = env.store.get(picked.side.connectionId);
@@ -177,29 +195,58 @@ async function compare(
     }
     const choice = await vscode.window.showInformationMessage(text, SCRIPT, SWAP);
     if (choice === SWAP) {
+      const problem = plainPairProblem(env, right.side, left.side);
+      if (problem !== undefined) {
+        void vscode.window.showWarningMessage(problem);
+        return;
+      }
       [left, right] = [right, left];
       continue;
     }
-    if (choice === SCRIPT) {
-      const other = source.connectionId !== target.connectionId;
-      const script = updateScript({
-        source,
-        target,
-        plan: outcome.plan,
-        key,
-        counts: outcome.counts,
-        sourceAlias: other ? SOURCE_ALIAS : undefined,
-      });
-      await env.actions.openSql(
-        target.connectionId,
-        script,
-        other
-          ? { connectionId: source.connectionId, alias: SOURCE_ALIAS, dataPath: source.dataPath }
-          : undefined,
-      );
-    }
+    if (choice === SCRIPT) await openUpdate(env, source, target, outcome.plan, key, outcome.counts);
     return;
   }
+}
+
+/**
+ * Script as Update in a new document of the target, which attaches the source read-only. No session of a lake can open
+ * a DuckDB database without DuckLake: the document of such a source has the lake target attached read/write (#512).
+ */
+async function openUpdate(
+  env: DataCompareEnv,
+  source: ReadSide,
+  target: ReadSide,
+  plan: ColumnPlan,
+  key: readonly string[],
+  counts: CompareCounts,
+): Promise<void> {
+  const other = source.connectionId !== target.connectionId;
+  const catalog = env.tree.state(source.connectionId).plain?.catalog;
+  if (other && catalog !== undefined && !target.plain) {
+    const script = updateScript({
+      source,
+      target,
+      plan,
+      key,
+      counts,
+      sourceAlias: catalog,
+      targetAlias: TARGET_ALIAS,
+    });
+    await env.actions.openSql(source.connectionId, script, {
+      connectionId: target.connectionId,
+      alias: TARGET_ALIAS,
+      dataPath: target.dataPath,
+      writable: true,
+    });
+    return;
+  }
+  const alias = source.plain ? 'source_db' : SOURCE_ALIAS;
+  const script = updateScript({ source, target, plan, key, counts, sourceAlias: other ? alias : undefined });
+  await env.actions.openSql(
+    target.connectionId,
+    script,
+    other ? { connectionId: source.connectionId, alias, dataPath: source.dataPath } : undefined,
+  );
 }
 
 const gridKey = (source: CompareSide, target: CompareSide, key: readonly string[]): string =>
@@ -243,6 +290,11 @@ async function run(env: DataCompareEnv, sides: readonly Side[]): Promise<void> {
     { title: 'Data Compare: target (right side)', placeholder: 'The table whose rows the script changes' },
   );
   if (!target) return;
+  const problem = plainPairProblem(env, source.value.side, target.value.side);
+  if (problem !== undefined) {
+    void vscode.window.showWarningMessage(problem);
+    return;
+  }
   const left = pickedTable(env, source.value);
   const right = pickedTable(env, target.value);
   const match = await cancellable('Reading the columns...', () => columnsOf(left, right));

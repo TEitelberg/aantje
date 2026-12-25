@@ -14,6 +14,8 @@ export interface SearchTarget {
   readonly snapshot: number;
   /** The tree was pinned to the snapshot. */
   readonly pinned: boolean;
+  /** A DuckDB database without DuckLake (#512): no snapshot and no data files to name. */
+  readonly plain?: true;
 }
 
 /** The part of `ReportPanels` that the controller uses. */
@@ -138,6 +140,7 @@ export function createSearchController(env: SearchControllerEnv): SearchControll
           scope: target.scope,
           snapshot: target.snapshot,
           pinned: target.pinned,
+          ...(target.plain ? { plain: true as const } : {}),
           options,
           tables,
         },

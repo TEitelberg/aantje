@@ -22,7 +22,7 @@ export function scriptHeader(
   target: { readonly side: Side; readonly name: readonly string[] },
 ): string[] {
   const named = ({ side, name }: typeof source): string =>
-    `${commentText(side.connectionName)} · ${commentName(...name)} @${side.snapshot}`;
+    `${commentText(side.connectionName)} · ${commentName(...name)}${side.plain ? '' : ` @${side.snapshot}`}`;
   return [
     `-- Script as Update: makes the ${what} on the right (target) like the ${what} on the left (source). Nothing has run: read the statements, change what you need and run them in a read/write SQL session.`,
     `-- Source: ${named(source)}. Target: ${named(target)}.`,
@@ -40,7 +40,10 @@ export function scriptHeader(
  */
 export function tablesScript(source: TableSide, target: TableSide, tokenize: Tokenize): Promise<string> {
   return checkedScript((check) => {
-    const lines = tableUpdate(source.table, target.table, check, targetDrops(target));
+    const lines = tableUpdate(source.table, target.table, check, targetDrops(target), {
+      plain: target.plain === true,
+      fromPlain: source.plain === true,
+    });
     return [
       ...scriptHeader(
         'table',

@@ -9,7 +9,11 @@ export interface ConnectDeps {
   readonly store: Pick<ConnectionStore, 'password' | 'registerPassword' | 'update'>;
   /** The token that is the password of a login with Entra (`azureAuth: "entra"`) or AWS IAM (`awsAuth: "iam"`). */
   signInToken?: (profile: ConnectionProfile) => Promise<string>;
-  open(profile: ConnectionProfile, password: string | undefined): Promise<OpenedCatalog>;
+  /**
+   * Opens the catalog; `test` opens it for a connection test, which may be of a profile that is not saved: a DuckDB
+   * database without DuckLake is then not kept open for the connection.
+   */
+  open(profile: ConnectionProfile, password: string | undefined, purpose?: 'test'): Promise<OpenedCatalog>;
   /** Asks for the password; `previousRejected` means a stored one was refused. Undefined or empty means cancelled. */
   askPassword(profile: ConnectionProfile, previousRejected: boolean): Promise<string | undefined>;
 }
@@ -64,7 +68,7 @@ export function openForTest(
   password: string | undefined,
   deps: ConnectDeps,
 ): Promise<OpenedCatalog> {
-  return signsInWithToken(profile) ? openWithPassword(profile, deps) : deps.open(profile, password);
+  return signsInWithToken(profile) ? openWithPassword(profile, deps) : deps.open(profile, password, 'test');
 }
 
 async function openAndStore(

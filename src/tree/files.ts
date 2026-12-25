@@ -3,7 +3,8 @@ import type { ConnectionProfile } from '../connections/profile';
 import type { Level } from '../files/listing';
 import type { FilesPort } from '../files/source';
 import { groupedPlural } from '../shell/numbers';
-import { fileEntryNode, fileRootNode, messageNode } from './nodes';
+import { fileEntryNode, fileRootNode } from './file-nodes';
+import { messageNode } from './nodes';
 import type { TreeNode } from './refs';
 
 // The levels below the folder Files: its roots, then one level of a root or folder at a time. They come from the
@@ -36,11 +37,17 @@ export async function readFiles(
   signal: AbortSignal,
 ): Promise<TreeNode[]> {
   const { ref } = node;
+  const plain = profile.kind === 'plain';
   if (ref.kind === 'folder' && ref.folder === 'files') {
     const { context, roots, empty } = await files.roots(profile, reader, signal);
     if (roots.length === 0) return [messageNode(node, empty ?? 'There is nothing to list.', 'info')];
     return roots.map(({ path, problem }, index) =>
-      fileRootNode(node, { root: path, path, context, ...(problem === undefined ? {} : { problem }) }, index),
+      fileRootNode(
+        node,
+        { root: path, path, context, ...(problem === undefined ? {} : { problem }) },
+        index,
+        plain,
+      ),
     );
   }
   if (ref.kind !== 'fileFolder') return [];
@@ -48,7 +55,7 @@ export async function readFiles(
   if (place.problem !== undefined) return [messageNode(node, place.problem, 'error')];
   const level = await files.level(profile, place.context, place.root, place.path, signal);
   if (level.signInMissing) return [messageNode(node, NO_SIGN_IN, 'error', SET_SIGN_IN)];
-  const children = level.entries.map((entry) => fileEntryNode(node, place, entry));
+  const children = level.entries.map((entry) => fileEntryNode(node, place, entry, plain));
   if (level.omitted > 0 || level.cut) children.push(messageNode(node, omittedText(level), 'info'));
   return children.length > 0 ? children : [messageNode(node, 'No folders or files.', 'info')];
 }

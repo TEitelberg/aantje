@@ -180,7 +180,7 @@ The **Macros** folder is shown under every schema, also when empty (hint `No mac
 
 ### Execute Macro
 
-**Execute Macro...** (`aantje.executeMacro`) on a scalar or table macro asks for its parameters and opens the call in a new SQL document of the connection; nothing runs. You run it with Execute Query on DuckLake: a table macro can call a function that changes the lake, such as a maintenance call. The code is in `src/macro-call.ts` (the call, pure) and `src/macro-call.vscode.ts` (the questions).
+**Execute Macro...** (`aantje.executeMacro`) on a scalar or table macro asks for its parameters and opens the call in a new SQL document of the connection; nothing runs. You run it with Execute Query: a table macro can call a function that changes the lake, such as a maintenance call. The code is in `src/macro-call.ts` (the call, pure) and `src/macro-call.vscode.ts` (the questions).
 
 1. A macro with several overloads first asks which one, by its parameter list (`(net, rate := 1.19)`).
 2. One input per parameter, in order. Macro parameters often have no declared type, so the input takes SQL: `42`, `'EUR'`, `DATE '2026-09-01'`. The hint under it says so and names the declared type and the default. A parameter without a default needs a value; for one with a default an empty input keeps the default.
@@ -319,7 +319,17 @@ SELECT * FROM "source_lake"."gold"."fact_sales" AT (VERSION => 412);
 COMMIT;
 ```
 
-The code is in `src/copy-table/`.
+### With a DuckDB database without DuckLake
+
+A connection of the kind **DuckDB (without DuckLake)** ([DuckDB without DuckLake](plain-duckdb.md)) can be either side. Its database is open in this window and no session of a lake can open it, so the script runs in a session of that database whenever one side is such a database:
+
+- **Into the database, from a lake:** the document belongs to the database; its session attaches the lake read-only as `"source_lake"` and reads it at the snapshot the tree shows. The table gets no partitioning, sort order or options, and the script has no commit message.
+- **From the database, into a lake:** the document belongs to the database too; its session attaches the target lake read/write as `"target_lake"`. The script starts with `USE "target_lake"`, names the source by the name of its database (`"oog-shop"."shop"."orders"`), and ends with `USE` of that name. The commit message calls `target_lake.set_commit_message`. The source has no snapshot: the copy reads it as it is when the script runs. A lake in a DuckDB file is disconnected in the explorer while the document writes to it. A column type that DuckLake does not have (an `ENUM`, a `UNION`, an array of fixed size) fails in the `CREATE TABLE`: change it in the script first.
+- **From one database into another:** the target's session attaches the source's file read-only as `"source_db"`. DuckDB cannot open a file that a database of this window holds read/write, and a database in memory lives only in its own: the command says so before it writes the script; make the source read-only or disconnect it.
+
+What a document attaches belongs to the whole database of the connection, so its other editors see it as well until the session of the document closes and detaches it, with its secrets. An alias is there only once: a second document that attaches `"source_lake"` to the same database fails until the first one closes. Refresh the lake in the explorer after the `COMMIT` to see the new table.
+
+The code is in `src/copy-table/`; the attach in the shared database is in `src/plain/attach.ts`.
 
 ## Rename
 

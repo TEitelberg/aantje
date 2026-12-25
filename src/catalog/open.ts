@@ -1,5 +1,6 @@
-import type { ConnectionProfile } from '../connections/profile';
+import type { ConnectionProfile, LakeProfile, PlainProfile } from '../connections/profile';
 import { AantjeError } from '../errors';
+import type { PlainLease } from '../plain/registry';
 import type { Driver } from './drivers/driver';
 import type { CatalogInfo, CatalogReader } from './model';
 import { createCatalogReader } from './reader';
@@ -13,6 +14,11 @@ interface OpenOptions {
   readonly statementTimeoutMs?: number;
   /** DuckDB `extension_directory` for the quack extension (setting `aantje.duckdb.extensionDirectory`). */
   readonly extensionDirectory?: string;
+  /**
+   * The database of a `plain` profile: the shared one of the connection (`PlainDatabases.acquire`), or one for a test
+   * (`borrow`), which the reader gives back when it closes. A `plain` profile cannot open without it.
+   */
+  readonly plainDatabase?: (profile: PlainProfile) => Promise<PlainLease>;
 }
 
 /** A catalog that passed the check: the reader, which owns the connection, and what the check read. */
@@ -26,6 +32,9 @@ export interface OpenedCatalog {
  * and need not ask again. Failures close the connection and never contain the password.
  */
 export async function openCatalog(profile: ConnectionProfile, options: OpenOptions): Promise<OpenedCatalog> {
+  if (profile.kind === 'plain') {
+    return openPlainCatalog(profile, options);
+  }
   let driver: Driver | undefined;
   try {
     driver = await openDriver(profile, options);
@@ -45,8 +54,37 @@ export async function openCatalog(profile: ConnectionProfile, options: OpenOptio
   }
 }
 
+/**
+ * A DuckDB database without DuckLake (#512): a reader on connections of its shared database, which stays open when the
+ * reader closes. There is no version to check.
+ */
+async function openPlainCatalog(profile: PlainProfile, options: OpenOptions): Promise<OpenedCatalog> {
+  if (!options.plainDatabase) {
+    throw new AantjeError(
+      'CONNECTION_FAILED',
+      `The DuckDB database "${profile.name}" cannot be opened here.`,
+    );
+  }
+  const { database, release } = await options.plainDatabase(profile);
+  try {
+    const [{ connectionDriver }, { createPlainReader }] = await Promise.all([
+      import('./drivers/duckdb'),
+      import('../plain/reader'),
+    ]);
+    const driver = connectionDriver(database.engine, () => database.connect(), {
+      statementTimeoutMs: options.statementTimeoutMs,
+      release,
+    });
+    const reader = createPlainReader(driver, database);
+    return { reader, info: await reader.info() };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
 // Imported on demand so the native DuckDB binding and `pg` load only when used.
-async function openDriver(profile: ConnectionProfile, options: OpenOptions): Promise<Driver> {
+async function openDriver(profile: LakeProfile, options: OpenOptions): Promise<Driver> {
   switch (profile.kind) {
     case 'sqlite': {
       const { openSqlite } = await import('./drivers/sqlite');

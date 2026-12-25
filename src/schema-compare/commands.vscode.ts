@@ -91,6 +91,7 @@ function connected({ tree, store, active }: Pick<SchemaCompareEnv, 'tree' | 'sto
               connectionName: profile.name,
               snapshot,
               pinned: state.snapshot !== 'latest',
+              ...(state.plain ? { plain: true as const } : {}),
             },
           ];
     })
@@ -197,7 +198,13 @@ async function compareSchemasOf(env: SchemaCompareEnv, source: Picked, target: P
     omitted: read.omitted,
   };
   for (;;) {
-    const comparison = compareSchemas(pair.left.objects, pair.right.objects, pair.compared, pair.omitted);
+    const comparison = compareSchemas(
+      pair.left.objects,
+      pair.right.objects,
+      pair.compared,
+      pair.omitted,
+      !pair.left.plain && !pair.right.plain,
+    );
     await env.schemaDocuments.preview(
       reportFileName(pair.left, pair.right),
       schemaReport(pair.left, pair.right, comparison),

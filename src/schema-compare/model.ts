@@ -136,16 +136,19 @@ export function sortText(sortOrder: SortOrderInfo | undefined): string | null {
   return sortOrder && sortOrder.expressions.length > 0 ? shownSortKeys(sortOrder).join(', ') : null;
 }
 
-/** What differs from the left table to the right one: columns, comment, partitioning and sort order. */
-export function compareTables(left: TableState, right: TableState): TableDifferences {
-  const layout = layoutDiffers(left, right);
+/**
+ * What differs from the left table to the right one: columns, comment, partitioning and sort order. `layout` false: one
+ * side is a DuckDB database without DuckLake, which has no partitioning or sort order to compare (#512).
+ */
+export function compareTables(left: TableState, right: TableState, layout = true): TableDifferences {
+  const differs = layout ? layoutDiffers(left, right) : { partitioning: false, sortOrder: false };
   return {
     columns: compareColumns(left.columns, right.columns),
     ...(left.comment === right.comment ? {} : { comment: { from: left.comment, to: right.comment } }),
-    ...(layout.partitioning
+    ...(differs.partitioning
       ? { partitioning: { from: partitionText(left.partitioning), to: partitionText(right.partitioning) } }
       : {}),
-    ...(layout.sortOrder
+    ...(differs.sortOrder
       ? { sortOrder: { from: sortText(left.sortOrder), to: sortText(right.sortOrder) } }
       : {}),
   };

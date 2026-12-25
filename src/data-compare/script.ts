@@ -12,8 +12,16 @@ export interface ScriptInput {
   readonly plan: ColumnPlan;
   readonly key: readonly string[];
   readonly counts: CompareCounts;
-  /** The alias of the source lake in the session of the document, for a source of another connection. */
+  /**
+   * The alias of the source in the session of the document, for a source of another connection; its catalog when there
+   * is a `targetAlias`.
+   */
   readonly sourceAlias: string | undefined;
+  /**
+   * The document belongs to the source, a DuckDB database without DuckLake, whose session has the target lake attached
+   * read/write under this alias (#512): the script makes it the default catalog for the update and the source's after it.
+   */
+  readonly targetAlias?: string;
 }
 
 const q = quoteIdentifier;
@@ -24,15 +32,21 @@ const q = quoteIdentifier;
  */
 function sourceRelation({ source, sourceAlias }: ScriptInput, alias?: string): string {
   const name = `${q(source.schema)}.${q(source.table)}`;
-  return `${sourceAlias === undefined ? name : `${q(sourceAlias)}.${name}`}${alias === undefined ? '' : ` AS ${alias}`}${atVersion(source.snapshot)}`;
+  return `${sourceAlias === undefined ? name : `${q(sourceAlias)}.${name}`}${alias === undefined ? '' : ` AS ${alias}`}${atVersion(source.plain ? undefined : source.snapshot)}`;
 }
 
 const targetRelation = ({ target }: ScriptInput): string => `${q(target.schema)}.${q(target.table)}`;
 
-const updateMessage = ({ source, target }: ScriptInput): string =>
-  commitMessageLine(
-    `Data Compare: ${commentName(target.schema, target.table)} like ${commentName(source.schema, source.table)} @${source.snapshot}`,
-  );
+// Only a DuckLake keeps a commit message.
+const updateMessage = ({ source, target, targetAlias }: ScriptInput): string[] =>
+  target.plain
+    ? []
+    : [
+        commitMessageLine(
+          `Data Compare: ${commentName(target.schema, target.table)} like ${commentName(source.schema, source.table)}${source.plain ? '' : ` @${source.snapshot}`}`,
+          targetAlias,
+        ),
+      ];
 
 // A value of the target in the terms of the compare: cast to the type of the source where the types differ.
 const targetValue = (column: MatchedColumn, alias: string): string =>
@@ -48,19 +62,31 @@ const written = (column: MatchedColumn, alias: string): string =>
 
 const names = (list: readonly string[]): string => list.map((name) => commentText(q(name))).join(', ');
 
+function attachedNote({ source, target, sourceAlias, targetAlias }: ScriptInput): string[] {
+  const named = (side: CompareSide): string => commentText(JSON.stringify(side.connectionName));
+  if (targetAlias !== undefined) {
+    return [
+      `-- The session of this document has the target connection ${named(target)} attached read/write as ${commentText(q(targetAlias))}, with its credentials; the script names no credential. USE makes it the default catalog for the update. Refresh ${named(target)} in the explorer after the COMMIT.`,
+    ];
+  }
+  return sourceAlias === undefined
+    ? []
+    : [
+        `-- The session of this document has the source connection ${named(source)} attached read-only as ${commentText(q(sourceAlias))}, with its credentials; the script names no credential.`,
+      ];
+}
+
 function header(input: ScriptInput): string[] {
   const { source, target, plan } = input;
   const side = (s: CompareSide): string =>
-    `${commentText(s.connectionName)} · ${commentName(s.schema, s.table)} @${s.snapshot}`;
+    `${commentText(s.connectionName)} · ${commentName(s.schema, s.table)}${s.plain ? '' : ` @${s.snapshot}`}`;
   return [
     '-- Script as Update (Data Compare): makes the rows of the table on the right (target) like the rows of the table on the left (source). Nothing has run: read the statements, change what you need and run them in a read/write SQL session.',
     `-- Source: ${side(source)}. Target: ${side(target)}.`,
-    `-- The source is read at snapshot ${source.snapshot}, as compared; the statements act on the newest state of the target.`,
-    ...(input.sourceAlias === undefined
-      ? []
-      : [
-          `-- The session of this document has the source connection ${commentText(JSON.stringify(source.connectionName))} attached read-only as ${commentText(q(input.sourceAlias))}, with its credentials; the script names no credential.`,
-        ]),
+    source.plain
+      ? '-- The statements read the source as it is when they run, which may differ from what was compared, and act on the newest state of the target.'
+      : `-- The source is read at snapshot ${source.snapshot}, as compared; the statements act on the newest state of the target.`,
+    ...attachedNote(input),
     ...(plan.onlyInSource.length > 0
       ? [
           `-- Not written: the columns that only the source has (${names(plan.onlyInSource)}). Schema Compare adds them to the target.`,
@@ -100,7 +126,7 @@ function keyedStatements(input: ScriptInput): string[] {
         ];
   return [
     'BEGIN TRANSACTION;',
-    updateMessage(input),
+    ...updateMessage(input),
     `MERGE INTO ${targetRelation(input)} AS t`,
     `USING (SELECT ${sourceList} FROM ${sourceRelation(input)}) AS s`,
     `ON ${matches('s', 't')}`,
@@ -118,7 +144,7 @@ function replaceStatements(input: ScriptInput): string[] {
   const { plan } = input;
   return [
     'BEGIN TRANSACTION;',
-    updateMessage(input),
+    ...updateMessage(input),
     `-- Warning: this replaces the content of the target: it deletes all its rows (${input.counts.onlyInTarget + input.counts.equal} at the compare) and inserts the rows of the source.`,
     `DELETE FROM ${targetRelation(input)};`,
     `INSERT INTO ${targetRelation(input)} (${plan.compared.map((column) => q(column.target)).join(', ')})`,
@@ -133,9 +159,16 @@ function replaceStatements(input: ScriptInput): string[] {
  * is the SQL type of a column whose types differ.
  */
 export function updateScript(input: ScriptInput): string {
+  const { sourceAlias, targetAlias } = input;
+  const [use, back] =
+    targetAlias === undefined || sourceAlias === undefined
+      ? [[], []]
+      : [[`USE ${q(targetAlias)};`], [`USE ${q(sourceAlias)};`]];
   return [
     ...header(input),
+    ...use,
     ...(input.key.length > 0 ? keyedStatements(input) : replaceStatements(input)),
+    ...back,
     '',
   ].join('\n');
 }

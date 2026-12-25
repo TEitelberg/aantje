@@ -23,10 +23,11 @@ function Assert-VsixContents([string] $Vsix, [string] $Platform) {
         '^\[Content_Types\]\.xml$'
         '^extension\.vsixmanifest$'
         '^extension/(package\.json|readme\.md|changelog\.md|LICENSE\.txt|THIRD-PARTY-NOTICES\.md)$'
-        '^extension/dist/(extension\.js|sql-wasm\.wasm|grid-client\.js|report-client\.js|plan-client\.js|mcp-bridge\.js|aws-sdk\.js|rds-ca-bundle\.pem)$'
+        '^extension/dist/(extension\.js|sql-wasm\.wasm|grid-client\.js|report-client\.js|plan-client\.js|mcp-bridge\.js|aws-sdk\.js|rds-ca-bundle\.pem|mcp-app\.html)$'
         '^extension/media/(icon\.png|logo\.png|aantje-activity\.svg|aantje-icons\.woff|iceberg\.svg|iceberg-row-(green|red|plain)-(light|dark)\.svg)$'
         '^extension/media/module/[a-z0-9-]+\.svg$'
         '^extension/docs/en/[^/]+\.md$'
+        '^extension/skills/[a-z0-9-]+/SKILL\.md$'
         '^extension/node_modules/@duckdb/node-bindings/'
         "^extension/node_modules/$([regex]::Escape($binding))/"
     ) -join '|'
@@ -36,6 +37,8 @@ function Assert-VsixContents([string] $Vsix, [string] $Platform) {
         'extension/dist/extension.js', 'extension/dist/sql-wasm.wasm', 'extension/dist/grid-client.js'
         'extension/dist/report-client.js', 'extension/dist/plan-client.js', 'extension/dist/mcp-bridge.js'
         'extension/dist/aws-sdk.js', 'extension/dist/rds-ca-bundle.pem', 'extension/media/logo.png'
+        'extension/dist/mcp-app.html'
+        'extension/skills/ask-data/SKILL.md', 'extension/skills/load-files/SKILL.md'
         'extension/node_modules/@duckdb/node-bindings/duckdb.js'
         "extension/node_modules/$binding/duckdb.node"
     )

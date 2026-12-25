@@ -93,13 +93,22 @@ async function rename(env: RenameEnv, ref: NodeRef | undefined): Promise<void> {
         : icebergSyncs(env.iceberg, connectionId, wanted.id, found.renamed);
     const pinned = state.snapshot === 'latest' || state.snapshot === newest ? undefined : state.snapshot;
     return renameScript(
-      { renamed: found.renamed, name, snapshot: newest, pinned, plan, nodes: graph.nodes, syncs },
+      {
+        renamed: found.renamed,
+        name,
+        snapshot: newest,
+        pinned,
+        plain: state.plain !== undefined,
+        plan,
+        nodes: graph.nodes,
+        syncs,
+      },
       (text) => env.parser.tokenize(text),
     );
   });
   if (script === undefined) {
     void vscode.window.showInformationMessage(
-      `The ${wanted.label} is not in the newest snapshot (@${newest}). Refresh the tree and try again.`,
+      `The ${wanted.label} is not ${state.plain ? 'in the database any more' : `in the newest snapshot (@${newest})`}. Refresh the tree and try again.`,
     );
     return;
   }

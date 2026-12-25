@@ -1,6 +1,7 @@
 import { quoteIdentifier, quoteLiteral } from '../catalog/ddl';
 import { rdsCaPathFor } from '../connections/rds-ca';
 import { quackSecretStatement, quackUri } from '../duckdb/quack';
+import { notALake } from '../plain/reader';
 import { storageExtensions, storageSecretName, storageSecretStatement } from '../storage/statements';
 import { CHANGE_COLUMNS, PREVIEW_LIMIT } from './types';
 import type { DataAccess, TableRef } from './types';
@@ -17,6 +18,8 @@ const METADATA_EXTENSIONS: Readonly<Record<DataAccess['profile']['kind'], string
   sqlite: 'sqlite',
   duckdb: undefined,
   quack: 'quack',
+  // A DuckDB database without DuckLake is never attached as a lake (`src/plain/`).
+  plain: undefined,
 };
 
 /**
@@ -70,7 +73,7 @@ export function setupStatements(
       quackSecret: undefined,
     }),
     ...extra.attach,
-    ...also.flatMap(attachedLake),
+    ...also.flatMap((lake) => attachedLake(lake)),
     ...(session ? sessionSettings() : [...STOP_EXTENSIONS, 'SET lock_configuration = true']),
   ];
 }
@@ -82,7 +85,7 @@ export function setupStatements(
 export function lakesSetup(lakes: readonly AttachedLake[], platform?: NodeJS.Platform): string[] {
   return [
     ...unique(lakes.flatMap((lake) => lakeExtensions(lake.access, platform))),
-    ...lakes.flatMap(attachedLake),
+    ...lakes.flatMap((lake) => attachedLake(lake)),
     ...STOP_EXTENSIONS,
     'SET lock_configuration = true',
   ];
@@ -109,12 +112,12 @@ export function lakeExtensions(access: DataAccess, platform: NodeJS.Platform | u
 
 const unique = (statements: readonly string[]): string[] => [...new Set(statements)];
 
-function attachedLake(lake: AttachedLake): string[] {
+function attachedLake(lake: AttachedLake, writable = false): string[] {
   const { access, alias } = lake;
   return lakeAttach(access, {
     alias,
     // Quack refuses READ_ONLY (DuckDB 2.0.0 accepted it without enforcing it); its attach only must not create a lake.
-    mode: access.profile.kind === 'quack' ? ['CREATE_IF_NOT_EXISTS false'] : ['READ_ONLY'],
+    mode: writable || access.profile.kind === 'quack' ? ['CREATE_IF_NOT_EXISTS false'] : ['READ_ONLY'],
     snapshot: lake.atSnapshot ? access.snapshot : undefined,
     storageSecret: lake.scope === null ? undefined : `aantje_storage_${alias}`,
     scope: lake.scope ?? undefined,
@@ -122,6 +125,25 @@ function attachedLake(lake: AttachedLake): string[] {
     quackSecret: `aantje_quack_${alias}`,
   });
 }
+
+/**
+ * A lake attached to the shared database of a DuckDB connection without DuckLake (#512), under its alias with secrets of
+ * its own names (`AttachedLake`): its extensions, its secrets and its ATTACH, read-only unless `writable`. The statements
+ * hold the secrets and are never logged; `lakeDetach` undoes them.
+ */
+export const lakeAttachStatements = (
+  lake: AttachedLake,
+  writable: boolean,
+  platform?: NodeJS.Platform,
+): string[] => [...lakeExtensions(lake.access, platform), ...attachedLake(lake, writable)];
+
+/** Undoes `lakeAttachStatements`: the DETACH and the secrets, which stay in the database until they are dropped. */
+export const lakeDetach = (alias: string): string[] => [
+  `DETACH DATABASE IF EXISTS ${quoteIdentifier(alias)}`,
+  ...[`aantje_storage_${alias}`, `aantje_pg_${alias}`, `aantje_quack_${alias}`].map(
+    (name) => `DROP SECRET IF EXISTS ${quoteIdentifier(name)}`,
+  ),
+];
 
 /** How one lake is attached: its alias, the mode options, the snapshot, the names (and scope) of its secrets. */
 interface AttachPlan {
@@ -161,6 +183,9 @@ function lakeAttach(access: DataAccess, plan: AttachPlan): string[] {
     statements.push(...quack.secret);
     target = quack.target;
     options.push(...quack.options);
+  } else if (profile.kind === 'plain') {
+    // A DuckDB database without DuckLake opens as itself (`src/plain/`), never through ATTACH 'ducklake:...'.
+    throw notALake('Attaching the connection as a lake');
   } else {
     target = profile.kind === 'sqlite' ? `ducklake:sqlite:${profile.path}` : `ducklake:${profile.path}`;
   }
@@ -199,13 +224,13 @@ function sessionSettings(): string[] {
 }
 
 /** One row more than the limit, so the caller can tell whether the table has more rows. */
-export function previewQuery(table: TableRef): string {
-  return `${selectAll(table)} LIMIT ${PREVIEW_LIMIT + 1}`;
+export function previewQuery(table: TableRef, alias: string = LAKE): string {
+  return `${selectAll(table, alias)} LIMIT ${PREVIEW_LIMIT + 1}`;
 }
 
 /** Binds the relation without reading a row; the result still carries column names and types. */
-export function columnsQuery(table: TableRef): string {
-  return `${selectAll(table)} LIMIT 0`;
+export function columnsQuery(table: TableRef, alias: string = LAKE): string {
+  return `${selectAll(table, alias)} LIMIT 0`;
 }
 
 // The global `ducklake_*` functions take the lake by name. `lake.snapshots()` is looked up in the default schema of
@@ -285,8 +310,8 @@ export function relationName(table: TableRef, alias: string = LAKE): string {
   return `${alias}.${quoteIdentifier(table.schema)}.${quoteIdentifier(table.table)}`;
 }
 
-function selectAll(table: TableRef): string {
-  return `SELECT * FROM ${relationName(table)}`;
+function selectAll(table: TableRef, alias: string): string {
+  return `SELECT * FROM ${relationName(table, alias)}`;
 }
 
 // A pinned fingerprint replaces the trust store for this server only; `ca_cert_file` would replace it for every HTTPS

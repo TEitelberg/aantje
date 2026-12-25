@@ -13,7 +13,7 @@ export function searchMarkdown(data: SearchData): string {
   return [
     reportHeadingLine('Search Data', data.connection, searchObject(data.scope)),
     '',
-    `Searched for ${code(data.options.text)}: ${optionsText(data.options)}. Snapshot @${data.snapshot}, started ${formatUtc(data.startedAt)}.`,
+    `Searched for ${code(data.options.text)}: ${optionsText(data.options)}. ${data.plain ? 'S' : `Snapshot @${data.snapshot}, s`}tarted ${formatUtc(data.startedAt)}.`,
     '',
     `${progressText(data)}.`,
     ...(data.message === undefined ? [] : ['', markdownText(data.message)]),

@@ -18,6 +18,7 @@ The folder **Files** below a connected connection browses the storage of the lak
 | `src/files/http.ts`                                            | One request with a time limit and no redirect; the error of the storage as one line.                                       |
 | `src/files/kinds.ts`, `src/files/scripts.ts`                   | The file kinds DuckDB reads and their readers; the import scripts.                                                         |
 | `src/files/import-flow.ts`, `src/files/commands.vscode.ts`     | The questions of the import commands and the walk down the subfolders; Copy Path, Refresh and the import commands.         |
+| `src/files/notebook-flow.ts`                                   | The questions of Create Notebook: the source as for an import, the new table of a load.                                    |
 | `src/tree/files.ts`                                            | The levels below the folder Files in the tree.                                                                             |
 | `src/data/file-read.ts`, `previewFile` in `src/data/engine.ts` | Preview File: the reader of the kind on the path, and the read of its first rows in the read-only engine of the lake.      |
 
@@ -61,6 +62,8 @@ The profile field `fileRoots` (one or more paths; **Edit Connection** asks for t
 
 - a local root next to a local data path, written as an absolute path;
 - any other root on the service of the connection's storage, in any bucket or container: the S3 endpoint, the R2 account, the Azure storage account, OneLake.
+
+A DuckDB connection without DuckLake has no data path: its roots are exactly its `fileRoots`, local folders or paths on its own storage, and without them it has no **Files** folder. Preview File, Inspect Parquet File and the import scripts run in the database of the connection, so an import loads straight into it ([DuckDB without DuckLake](plain-duckdb.md#rows-statistics-export-and-files)).
 
 A root on another storage gets a message node instead of a listing: another storage needs a connection of its own. A root of a kind the folder does not list (Google Cloud Storage, HTTP) gets one too. A catalog without a data path, or with a data path on such a storage, shows a message that points to `fileRoots`.
 
@@ -106,6 +109,9 @@ DuckDB's `glob()` lists files, not folders, and on S3 even `glob('s3://bucket/*'
 | **Script as Insert into Existing Table...** | a root, a folder, a file of a kind below |
 | **Preview File**                            | a file of a kind below                   |
 | **Inspect Parquet File**                    | a `.parquet` file                        |
+| **Create Notebook**                         | a root, a folder, a file of a kind below |
+
+**Create Notebook** is a submenu: explore the source with DuckDB, read it into a pandas or a Polars DataFrame, or load it into a new table of the database of a DuckDB connection or of the lake of a DuckLake connection, each in a Jupyter notebook that runs nothing until you run it ([Notebooks](notebooks.md#a-file-or-folder-of-the-files-folder)).
 
 The kinds of file that get the import entries and **Preview File** (the letter case of the name does not matter); other files get Copy Path only. A Parquet file also gets **Inspect Parquet File**, which opens its footer in the [Parquet inspector](parquet-inspector.md):
 

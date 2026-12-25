@@ -72,7 +72,7 @@ export function objectIcons(current: DependenciesData, node: number, act: Act): 
             act.ask('showDependencies', node),
           ),
         ]),
-    ...(current.nodes[node]?.kind === 'table'
+    ...(current.nodes[node]?.kind === 'table' && !current.plain
       ? [
           iconButton('chart', 'Statistics', `Show the statistics of ${name}`, () =>
             act.ask('showStatistics', node),
@@ -90,7 +90,8 @@ export function headerIcons(current: DependenciesData, ask: Act['ask']): HTMLEle
   if (target === null) return [];
   const name = nameAt(current, target);
   return [
-    ...(current.nodes[target]?.kind === 'table'
+    // The Statistics report reads the data files of a DuckLake table (#512).
+    ...(current.nodes[target]?.kind === 'table' && !current.plain
       ? [
           iconButton('chart', 'Statistics', `Show the statistics of ${name}`, () =>
             ask('showStatistics', target),

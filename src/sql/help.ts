@@ -80,7 +80,9 @@ async function calleeOf(
     return (await macroIn(DEFAULT_SCHEMA, name, lookup)) ?? functionNamed(vocabulary.functions, name);
   }
   if (sameIdentifier(head, lookup.lake)) {
-    if (second === undefined) return functionNamed(vocabulary.lakeFunctions, name);
+    if (second === undefined) {
+      return lookup.catalog.plain === true ? undefined : functionNamed(vocabulary.lakeFunctions, name);
+    }
     return qualifier.length === 2 ? macroIn(second, name, lookup) : undefined;
   }
   return qualifier.length === 1 ? macroIn(head, name, lookup) : undefined;

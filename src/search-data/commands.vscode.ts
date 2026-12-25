@@ -171,14 +171,25 @@ export function registerSearchData(env: SearchDataEnv): vscode.Disposable[] {
     const where = whereOf(scope, profile.name);
     const tables = await scopeTables(reader, snapshot, scope);
     if (tables.length === 0) {
-      void vscode.window.showInformationMessage(`There is no table in ${where} at snapshot @${snapshot}.`);
+      void vscode.window.showInformationMessage(
+        `There is no table in ${where}${state.plain ? '' : ` at snapshot @${snapshot}`}.`,
+      );
       return;
     }
-    const options = repeated ?? (await askSearch(`${where}: ${costText(tables)}`));
-    if (!options || !(await costAccepted(tables, where))) return;
+    const plain = state.plain !== undefined;
+    const options = repeated ?? (await askSearch(`${where}: ${costText(tables, plain)}`));
+    // The tables of a DuckDB database have no data files on a storage to count.
+    if (!options || (!plain && !(await costAccepted(tables, where)))) return;
     const pinned = state.snapshot !== 'latest';
     controller.start(
-      { connectionId, connectionName: profile.name, scope, snapshot, pinned },
+      {
+        connectionId,
+        connectionName: profile.name,
+        scope,
+        snapshot,
+        pinned,
+        ...(plain ? { plain: true } : {}),
+      },
       options,
       tables,
     );

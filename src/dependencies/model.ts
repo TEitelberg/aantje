@@ -20,6 +20,8 @@ export interface DependenciesData extends Omit<DependencyGraph, 'lineage'> {
   /** The lake, or one schema: the report then lists its objects and their direct neighbours in other schemas. */
   readonly scope: ReportScope;
   readonly snapshot: number;
+  /** A DuckDB database without DuckLake (#512): `snapshot` only counts its reads, and is not shown. */
+  readonly plain?: true;
   /** The object of the report (an index into `nodes`); null for the report of the whole lake. */
   readonly target: number | null;
   /** Objects that no other object uses and that use none; the lake report leaves them out. */

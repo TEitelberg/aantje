@@ -8,6 +8,12 @@ import { functionDocumentation } from './help';
 
 import type { FunctionInfo, Parameter } from './vocabulary';
 
+/** Whether the catalog is a DuckLake: a DuckDB database without one has none of its calls, snapshots or clauses (#512). */
+export const isDuckLake = ({ lookup }: Pick<Env, 'lookup'>): boolean => lookup.catalog.plain !== true;
+
+/** A global function of DuckLake, such as `ducklake_snapshots`: there is none on a database without DuckLake. */
+export const isDuckLakeFunction = (fn: FunctionInfo): boolean => fn.name.startsWith('ducklake_');
+
 // Newest snapshots first.
 const MAX_SNAPSHOT_ITEMS = 200;
 
@@ -43,7 +49,7 @@ export function namedArgumentDrafts({ drafts, context, vocabulary, lookup, call 
   const fn =
     head === undefined
       ? vocabulary.functions.get(call.name.toLowerCase())
-      : call.qualifier.length === 1 && sameIdentifier(head, lookup.lake)
+      : call.qualifier.length === 1 && sameIdentifier(head, lookup.lake) && isDuckLake({ lookup })
         ? vocabulary.lakeFunctions.get(call.name.toLowerCase())
         : undefined;
   if (!fn) return;
@@ -72,18 +78,22 @@ interface Snippet {
   readonly text: string;
   /** The function whose description documents the snippet. */
   readonly documentedBy?: string;
+  /** Only for a DuckLake: left out on a DuckDB database without one (#512). */
+  readonly ducklake?: true;
 }
 
 const dryRunSnippet = (name: string, extra = ''): Snippet => ({
   label: `CALL ${name} (dry run)`,
   text: `CALL ${name}({literal}${extra}, dry_run => true)`,
   documentedBy: name,
+  ducklake: true,
 });
 
 const callSnippet = (name: string): Snippet => ({
   label: `CALL ${name}`,
   text: `CALL ${name}({literal})`,
   documentedBy: name,
+  ducklake: true,
 });
 
 const STATEMENT_SNIPPETS: readonly Snippet[] = [
@@ -92,8 +102,13 @@ const STATEMENT_SNIPPETS: readonly Snippet[] = [
   {
     label: 'ALTER TABLE … SET PARTITIONED BY (…)',
     text: 'ALTER TABLE ${1:table} SET PARTITIONED BY (${2:column})',
+    ducklake: true,
   },
-  { label: 'ALTER TABLE … SET SORTED BY (…)', text: 'ALTER TABLE ${1:table} SET SORTED BY (${2:column})' },
+  {
+    label: 'ALTER TABLE … SET SORTED BY (…)',
+    text: 'ALTER TABLE ${1:table} SET SORTED BY (${2:column})',
+    ducklake: true,
+  },
   callSnippet('ducklake_merge_adjacent_files'),
   callSnippet('ducklake_rewrite_data_files'),
   callSnippet('ducklake_flush_inlined_data'),
@@ -123,7 +138,8 @@ function snippetDrafts(
     text
       .replaceAll('{lake}', escaped(quote(lookup.lake)))
       .replaceAll('{literal}', escaped(quoteLiteral(lookup.lake)));
-  for (const [rank, { label, text, documentedBy }] of snippets.entries()) {
+  const offered = isDuckLake({ lookup }) ? snippets : snippets.filter(({ ducklake }) => !ducklake);
+  for (const [rank, { label, text, documentedBy }] of offered.entries()) {
     const fn = documentedBy === undefined ? undefined : vocabulary.functions.get(documentedBy);
     drafts.push({
       label: label.replaceAll('{lake}', quote(lookup.lake)),
@@ -144,10 +160,11 @@ export function statementSnippetDrafts(env: Env, group: number): void {
 
 /** `AT (...)` after a relation of FROM, `SET PARTITIONED BY (...)` and `SET SORTED BY (...)` after `ALTER TABLE t`. */
 export function clauseSnippetDrafts(env: Env, group: number): void {
-  snippetDrafts(env, CLAUSE_SNIPPETS[env.context.clause] ?? [], group);
+  if (isDuckLake(env)) snippetDrafts(env, CLAUSE_SNIPPETS[env.context.clause] ?? [], group);
 }
 
-export function snapshotClauseDrafts({ drafts }: Env): void {
+export function snapshotClauseDrafts({ drafts, lookup }: Env): void {
+  if (!isDuckLake({ lookup })) return;
   drafts.push(
     {
       label: 'VERSION =>',

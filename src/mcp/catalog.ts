@@ -92,13 +92,32 @@ export async function openCatalog(source: CatalogSource, name: string): Promise<
   return { profile, reader, snapshot };
 }
 
+/** ` at snapshot 12` for a text: nothing for a DuckDB database without DuckLake, which has no snapshot (#512). */
+export const atSnapshot = (catalog: OpenCatalog): string =>
+  catalog.profile.kind === 'plain' ? '' : ` at snapshot ${catalog.snapshot}`;
+
+/** The snapshot that an answer names: null for a DuckDB database without DuckLake (#512). */
+export const answerSnapshot = (catalog: OpenCatalog): SnapshotId | null =>
+  catalog.profile.kind === 'plain' ? null : catalog.snapshot;
+
+/** `openCatalog` for a tool that needs a DuckLake: a DuckDB database without one is refused by name (#512). */
+export async function openLake(source: CatalogSource, name: string, tool: string): Promise<OpenCatalog> {
+  const catalog = await openCatalog(source, name);
+  if (catalog.profile.kind === 'plain') {
+    throw new ToolError(
+      `"${catalog.profile.name}" is a DuckDB database without DuckLake, and ${tool} needs a DuckLake. list_objects, describe_object, explain and function_help work on it.`,
+    );
+  }
+  return catalog;
+}
+
 /** The schema of that name at the snapshot; throws when there is none or when the name is ambiguous. */
 export async function schemaOf(catalog: OpenCatalog, name: string): Promise<SchemaInfo> {
   const found = named(await catalog.reader.schemas(catalog.snapshot), name);
   const [schema] = found;
   if (!schema) {
     throw new ToolError(
-      `The connection "${catalog.profile.name}" has no schema "${name}" at snapshot ${catalog.snapshot}.`,
+      `The connection "${catalog.profile.name}" has no schema "${name}"${atSnapshot(catalog)}.`,
     );
   }
   if (found.length > 1) {

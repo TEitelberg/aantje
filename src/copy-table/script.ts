@@ -26,7 +26,8 @@ export interface CopySource {
   readonly connectionName: string;
   readonly schema: string;
   readonly name: string;
-  readonly snapshot: SnapshotId;
+  /** Undefined: a DuckDB database without DuckLake (#512), read as it is. */
+  readonly snapshot: SnapshotId | undefined;
   readonly relation: CopiedRelation;
 }
 
@@ -38,13 +39,21 @@ export interface CopyTarget {
   readonly newSchema: boolean;
   /** The target is a DuckLake: the partitioning and the sort order of the source go before the rows. */
   readonly lake: boolean;
+  /**
+   * The document belongs to the source, a DuckDB database without DuckLake, whose session has the target lake attached
+   * read/write under this alias (#512): the script makes it the default catalog for the copy and the source's after it.
+   */
+  readonly alias?: string;
 }
 
 export interface CopyInput {
   readonly source: CopySource;
   readonly target: CopyTarget;
   readonly mode: CopyMode;
-  /** The alias of the source in the session of the document; undefined for a source of the target's own connection. */
+  /**
+   * The alias of the source in the session of the document, or its catalog when the target has an `alias`; undefined for
+   * a source of the target's own connection.
+   */
   readonly sourceAlias: string | undefined;
 }
 
@@ -57,28 +66,36 @@ const connection = (name: string): string => commentText(JSON.stringify(name));
 const sourceRelation = ({ source, sourceAlias }: CopyInput): string =>
   `${sourceAlias === undefined ? '' : `${quoteIdentifier(sourceAlias)}.`}${qualifiedName(source.schema, source.name)}${atVersion(source.snapshot)}`;
 
+const atSnapshot = ({ snapshot }: CopySource): string =>
+  snapshot === undefined ? '' : ` at snapshot ${snapshot}`;
+
+function attachedNote({ source, target, sourceAlias }: CopyInput): string[] {
+  if (target.alias !== undefined) {
+    return [
+      `-- The session of this document has the target connection ${connection(target.connectionName)} attached read/write as ${quoteIdentifier(target.alias)}, with its credentials; the script names no credential. USE makes it the default catalog for the copy. Refresh ${connection(target.connectionName)} in the explorer after the COMMIT.`,
+    ];
+  }
+  return sourceAlias === undefined
+    ? []
+    : [
+        `-- The session of this document has the source connection ${connection(source.connectionName)} attached read-only as ${quoteIdentifier(sourceAlias)}, with its credentials; the script names no credential.`,
+      ];
+}
+
 function header(input: CopyInput): string[] {
-  const { source, target, mode, sourceAlias } = input;
-  const from = `the ${source.relation.kind} ${commentName(source.schema, source.name)} of ${connection(source.connectionName)} at snapshot ${source.snapshot}`;
+  const { source, target, mode } = input;
+  const from = `the ${source.relation.kind} ${commentName(source.schema, source.name)} of ${connection(source.connectionName)}${atSnapshot(source)}`;
   const into = `${commentName(target.schema, target.name)} of ${connection(target.connectionName)}`;
   const what = {
     new: `Copies ${from} into the new table ${into}.`,
     replace: `Replaces the table ${into} with ${from}.`,
     append: `Appends the rows of ${from} to the table ${into}.`,
   }[mode];
-  return [
-    `-- ${what} ${NOTHING_RUN}`,
-    ...(sourceAlias === undefined
-      ? []
-      : [
-          `-- The session of this document has the source connection ${connection(source.connectionName)} attached read-only as ${quoteIdentifier(sourceAlias)}, with its credentials; the script names no credential.`,
-        ]),
-    ...largeNote(source),
-  ];
+  return [`-- ${what} ${NOTHING_RUN}`, ...attachedNote(input), ...largeNote(source)];
 }
 
 function largeNote({ relation, snapshot }: CopySource): string[] {
-  if (relation.kind !== 'table' || relation.sizeBytes < LARGE_COPY_BYTES) return [];
+  if (relation.kind !== 'table' || snapshot === undefined || relation.sizeBytes < LARGE_COPY_BYTES) return [];
   return [
     `-- The table holds ${formatBytes(relation.sizeBytes)} of files at snapshot ${snapshot}. Its rows go through DuckDB on this machine: read from the storage of the source and written to the storage of the target. Sync to Iceberg... copies a table into an Iceberg catalog and later only what changed.`,
   ];
@@ -122,17 +139,30 @@ function bodyLines(input: CopyInput, check: CatalogCheck): string[] {
 
 /** The script of Copy to Connection, in one transaction; DuckDB's tokenizer checks it, nothing runs. */
 export function copyTableScript(input: CopyInput, tokenize: Tokenize): Promise<string> {
-  const { source } = input;
+  const { source, target, sourceAlias } = input;
+  // Only a DuckLake keeps a commit message.
+  const message = target.lake
+    ? [
+        commitMessageLine(
+          `Copy of ${commentName(source.schema, source.name)} of ${commentText(source.connectionName)}${atSnapshot(source)}`,
+          target.alias,
+        ),
+      ]
+    : [];
+  const [use, back] =
+    target.alias === undefined || sourceAlias === undefined
+      ? [[], []]
+      : [[`USE ${quoteIdentifier(target.alias)};`], [`USE ${quoteIdentifier(sourceAlias)};`]];
   return checkedScript(
     (check) => [
       ...header(input),
       '',
+      ...use,
       'BEGIN TRANSACTION;',
-      commitMessageLine(
-        `Copy of ${commentName(source.schema, source.name)} of ${commentText(source.connectionName)} at snapshot ${source.snapshot}`,
-      ),
+      ...message,
       ...bodyLines(input, check),
       'COMMIT;',
+      ...back,
     ],
     tokenize,
   );

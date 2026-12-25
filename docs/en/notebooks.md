@@ -2,11 +2,17 @@
 
 **Create Notebook** (`aantje.createNotebook`) on a table or view node opens an untitled Jupyter notebook with everything needed to query that table or view with DuckDB: install, imports, configuration, the connection to the DuckLake, and a query cell to edit. It is the "go further" companion of the [preview grid](grid.md): the grid shows the first rows, the notebook gives a Python session at the same place.
 
+First it asks for the DataFrame of the query cell: **pandas** (`con.sql(QUERY).df()`) or **Polars** (`con.sql(QUERY).pl()`, which installs `polars` and `pyarrow`). The last choice comes first next time; Escape creates no notebook.
+
 | File                          | Job                                                                                     |
 | ----------------------------- | --------------------------------------------------------------------------------------- |
 | `src/notebook/build.ts`       | `buildNotebook(spec)`: pure function from a `NotebookSpec` to cells. No I/O, no clock.  |
 | `src/notebook/python.ts`      | `pyString(value, triple?)`: the one place that turns text into a Python string literal. |
+| `src/notebook/storage.ts`     | The storage secret of a notebook and its device code sign-in.                           |
+| `src/notebook/files.ts`       | `buildFileNotebook(spec)`: the cells for a file or folder of the Files folder.          |
+| `src/notebook/polars.ts`      | The readers of Polars and their `storage_options`, from the storage of the connection.  |
 | `src/notebook/open.vscode.ts` | `openNotebook(cells)`: opens the cells as an untitled Jupyter notebook.                 |
+| `src/notebook/pick.vscode.ts` | `pickDataFrame(state)`: pandas or Polars, the last choice first.                        |
 
 ```ts
 export interface NotebookSpec {
@@ -19,6 +25,7 @@ export interface NotebookSpec {
   readonly dataPath?: string; // the data path of the catalog
   readonly extensionDirectory?: string;
   readonly generatedOn: string; // YYYY-MM-DD, passed in so the function stays pure
+  readonly frame?: 'pandas' | 'polars'; // the DataFrame of the query cell; pandas when left out
 }
 export function buildNotebook(spec: NotebookSpec): NotebookCell[]; // { kind, language, source }
 ```
@@ -32,12 +39,12 @@ The notebook has these eight cells. A connection whose storage signs in with Mic
 | #   | Kind     | Content                                                                                                                                 |
 | --- | -------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | 1   | markdown | Title `schema.table`, where the notebook comes from (date, connection, catalog kind, snapshot), how to run it, how secrets are handled. |
-| 2   | code     | `%pip install "duckdb>=2.0.0" pandas`, alone, so a failed install is easy to see and repeat.                                            |
+| 2   | code     | `%pip install "duckdb>=2.0.0" pandas` (or `polars pyarrow`), alone, so a failed install is easy to see and repeat.                      |
 | 3   | code     | Imports (`getpass`, `os`, `duckdb`) and the helper `lit()` that quotes a SQL string literal.                                            |
 | 4   | code     | Configuration: catalog variables, `SNAPSHOT`, the storage variables (`S3_*`, `AZURE_*`), `EXTENSION_DIRECTORY`.                         |
 | 5   | code     | Connection: `duckdb.connect`, `INSTALL`/`LOAD`, the secrets, the read-only `ATTACH`, `USE lake` (or its first schema).                  |
 | 6   | markdown | "Ask your question": `QUERY` is the statement of **Select Top 1000 Rows**; DuckDB has no `TOP`; tables are addressed through `lake`.    |
-| 7   | code     | `QUERY = '''SELECT * FROM lake."schema"."table" LIMIT 1000'''` and `con.sql(QUERY).df()`.                                               |
+| 7   | code     | `QUERY = '''SELECT * FROM lake."schema"."table" LIMIT 1000'''` and `con.sql(QUERY).df()` (or `.pl()`).                                  |
 | 8   | markdown | Next steps: change `QUERY`, `.show()`, `.fetchall()`, time travel with `SNAPSHOT` and `ducklake_snapshots('lake')`.                     |
 
 The configuration cell of a PostgreSQL profile:
@@ -123,6 +130,24 @@ The token of the Microsoft account of VS Code cannot be handed to a kernel, so t
 
 A notebook created while the tree is pinned to a snapshot gets `SNAPSHOT = <id>` and attaches with `SNAPSHOT_VERSION <id>`. One created while the tree follows the latest snapshot gets `SNAPSHOT = None` and reads the newest state on every run. Change the variable and run from the configuration cell on to travel in time. **Query at Snapshot...** with **Create Notebook** ([Time travel](time-travel.md)) creates a notebook pinned to any snapshot at which the table exists.
 
+## A file or folder of the Files folder
+
+**Create Notebook** on a root, a folder or a file of a kind that DuckDB reads ([Files](files.md#context-menu)) is a submenu. Each entry asks what to read, as the import scripts do (the kind of file on the level of a folder, or the levels of its subfolders), the two loads also the schema and the name of the new table, and then opens a notebook. Nothing runs.
+
+| Entry                            | What the notebook does                                                                                                                                                                                                               |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Explore with DuckDB**          | Reads the source with DuckDB in memory and shows its columns (`DESCRIBE`), a summary of each column (`SUMMARIZE`) and the first 1000 rows.                                                                                           |
+| **Load with pandas**             | Reads the source with DuckDB in memory into the pandas DataFrame `df`.                                                                                                                                                               |
+| **Load with Polars**             | Reads the source with the readers of Polars into the Polars DataFrame `df`: `scan_csv`, `scan_parquet`, `scan_ndjson`, `read_json` (with `read_ndjson` when the file holds one value per line) and `read_excel` with `fastexcel`.    |
+| **Load into DuckDB Database...** | Below a DuckDB database without DuckLake: opens its database file writable, creates the table with `CREATE TABLE ... AS SELECT ...` and closes the file again.                                                                       |
+| **Load into DuckLake...**        | Below a lake: attaches it writable (no `READ_ONLY`, no snapshot) and creates the table in one transaction with the commit message `Load <name> into <schema>.<table>`, whose author is `aantje.commitAuthor` or the PostgreSQL user. |
+
+DuckDB reads the source with the `SELECT` of **Script as Import into New Table** ([Files](files.md#context-menu)): a path is a quoted literal with its glob characters escaped, a folder reads its level or its subfolders, and an Excel file loads the extension `excel` first.
+
+- **Polars.** Its readers need Python 3.11 or newer; the first cell installs `polars`, and `fastexcel` for an Excel file. A `.tsv` file is read with a tab as the separator, a single file with `glob=False`. The files of a folder are read with the same pattern as in DuckDB. Hive levels of Parquet files become typed columns through `hive_partitioning`; other levels become text columns from the path of each file (`include_file_paths`). A folder of JSON files with an array is read file by file on this machine and joined with `pl.concat(..., how='diagonal_relaxed')`.
+- **Remote files.** A file on S3, R2, Azure or OneLake is read with the storage of the connection. DuckDB gets the same secret as the notebook of a table ([Storage](#storage)). Polars gets `storage_options`, and for an Entra, service principal or credential chain sign-in a `credential_provider` of azure-identity (`pl.CredentialProviderAzure`) or boto3 (`pl.CredentialProviderAWS`). The secret values come from the same environment variables or prompts. `read_json` and `read_excel` read local files only: for a remote Excel file or JSON file with an array, Load with Polars says so and opens no notebook.
+- **Writes.** The two loads are the only notebooks that write, and only when you run their cells. A DuckDB database file has one writer: disconnect the connection in aantje before you run the connection cell, and run the last cell to close the file. A lake whose catalog is a DuckDB file has one writer too; a PostgreSQL or SQLite catalog takes more. Load into DuckDB Database refuses a database in memory, which has no file, and a connection opened read-only.
+
 ## Limits
 
 - A Microsoft Entra sign-in to the storage needs the device code flow ([above](#storage-sign-in-in-the-notebook)); a tenant that blocks it gives no such notebook.
@@ -133,4 +158,5 @@ A notebook created while the tree is pinned to a snapshot gets `SNAPSHOT = <id>`
 - A relative `DATA_PATH` of a DuckLake resolves against the kernel's working directory, not the catalog file ([Data access](data-access.md)).
 - The relation to `src/data/attach.ts` is kept by a test, not by shared code, because one side is Python text.
 - Only the first 1000 rows are queried by the template; edit `QUERY` for anything else.
+- Load with pandas and Load with Polars read every row of the source into `df`: add a `LIMIT` to `QUERY`, or read lazily with `frame.head(1000).collect()`, for a large source.
 - The PostgreSQL case is verified by the recorded statements, not against a running server. The Quack case is checked in the generated cells only.

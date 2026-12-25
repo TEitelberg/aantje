@@ -60,7 +60,10 @@ export function targetOf(profile: ConnectionProfile): string {
       return `${profile.host}:${profile.port}/${profile.database}`;
     case 'quack':
       return `${profile.host}:${profile.port}`;
-    default:
+    case 'plain':
+      return profile.path ?? 'in memory';
+    case 'sqlite':
+    case 'duckdb':
       return profile.path;
   }
 }

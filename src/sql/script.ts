@@ -81,7 +81,7 @@ export function statementSpans<T extends { readonly type: string }>(
   return spans;
 }
 
-/** What Execute Query on DuckLake runs: the selection unless it is blank, else the whole document. */
+/** What Execute Query runs: the selection unless it is blank, else the whole document. */
 export function scriptToRun(
   text: string,
   selection: { readonly start: number; readonly end: number },

@@ -9,6 +9,8 @@ export interface CompareSide {
   readonly schema: string;
   readonly table: string;
   readonly snapshot: number;
+  /** A DuckDB database without DuckLake (#512): `snapshot` only counts the reads of its catalog, nothing names it. */
+  readonly plain?: true;
 }
 
 /** A column that both tables have, matched by name the way DuckDB compares names. */
@@ -157,7 +159,7 @@ export function leftOutText(plan: ColumnPlan): string {
 
 /** `lake · staging.orders @56`. */
 export const sideText = (side: CompareSide): string =>
-  `${side.connectionName} · ${side.schema}.${side.table} @${side.snapshot}`;
+  `${side.connectionName} · ${side.schema}.${side.table}${side.plain ? '' : ` @${side.snapshot}`}`;
 
 /** The line above the grid: the counts, the key, and how many rows are shown when the grid is cut. */
 export function summaryLine(counts: CompareCounts, key: readonly string[], shown: number): string {

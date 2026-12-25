@@ -84,6 +84,13 @@
           "fontPath": "media/aantje-icons.woff",
           "fontCharacter": "\\E004"
         }
+      },
+      "aantje-history": {
+        "description": "A clock with a turning arrow, shown on the folders Query History and MCP Query History.",
+        "default": {
+          "fontPath": "media/aantje-icons.woff",
+          "fontCharacter": "\\E005"
+        }
       }
     },
     "viewsContainers": {
@@ -106,7 +113,7 @@
     "viewsWelcome": [
       {
         "view": "aantje.catalogs",
-        "contents": "No DuckLake connection yet.\nConnect to a DuckLake catalog that is stored in PostgreSQL, SQLite or DuckDB, or served by a DuckDB server over Quack.\n[Add Connection](command:aantje.addConnection)\n[Create Azure DuckLake](command:aantje.createAzureLake)\n[Create AWS DuckLake](command:aantje.createAwsLake)"
+        "contents": "No connection yet.\nConnect to a DuckLake catalog that is stored in PostgreSQL, SQLite or DuckDB, or served by a DuckDB server over Quack, or open a DuckDB database without DuckLake.\n[Add Connection](command:aantje.addConnection)\nOr try aantje on a small shop: a DuckDB database with a folder of files, or a DuckLake with a history of snapshots.\n[Add DuckDB Demo Connection](command:aantje.addDemoConnection)\n[Add DuckLake Demo Connection](command:aantje.addDuckLakeDemoConnection)\n[Create Azure DuckLake](command:aantje.createAzureLake)\n[Create AWS DuckLake](command:aantje.createAwsLake)"
       }
     ],
     "commands": [
@@ -115,6 +122,21 @@
         "title": "Add Connection...",
         "category": "aantje",
         "icon": "$(add)"
+      },
+      {
+        "command": "aantje.addDemoConnection",
+        "title": "Add DuckDB Demo Connection",
+        "category": "aantje"
+      },
+      {
+        "command": "aantje.addDuckLakeDemoConnection",
+        "title": "Add DuckLake Demo Connection",
+        "category": "aantje"
+      },
+      {
+        "command": "aantje.saveDatabaseAs",
+        "title": "Save Database As...",
+        "category": "aantje"
       },
       {
         "command": "aantje.editConnection",
@@ -289,6 +311,31 @@
         "category": "aantje"
       },
       {
+        "command": "aantje.fileNotebookExplore",
+        "title": "Explore with DuckDB",
+        "category": "aantje"
+      },
+      {
+        "command": "aantje.fileNotebookPandas",
+        "title": "Load with pandas",
+        "category": "aantje"
+      },
+      {
+        "command": "aantje.fileNotebookPolars",
+        "title": "Load with Polars",
+        "category": "aantje"
+      },
+      {
+        "command": "aantje.fileNotebookDatabase",
+        "title": "Load into DuckDB Database...",
+        "category": "aantje"
+      },
+      {
+        "command": "aantje.fileNotebookLake",
+        "title": "Load into DuckLake...",
+        "category": "aantje"
+      },
+      {
         "command": "aantje.scriptInsertData",
         "title": "Script as INSERT with Data...",
         "category": "aantje"
@@ -302,7 +349,7 @@
         "command": "aantje.scriptDrop",
         "title": "Script as DROP",
         "category": "aantje",
-        "enablement": "viewItem != schema.main"
+        "enablement": "viewItem != schema.main && viewItem != schema.main.plain"
       },
       {
         "command": "aantje.generateScripts",
@@ -568,6 +615,11 @@
         "category": "aantje"
       },
       {
+        "command": "aantje.showDatabaseDashboard",
+        "title": "Database Dashboard",
+        "category": "aantje"
+      },
+      {
         "command": "aantje.inspectDataFiles",
         "title": "Inspect Data Files...",
         "category": "aantje"
@@ -614,7 +666,7 @@
       },
       {
         "command": "aantje.connectToDuckLake",
-        "title": "Connect to DuckLake",
+        "title": "Connect",
         "category": "aantje",
         "icon": "$(aantje-duck)"
       },
@@ -626,7 +678,7 @@
       },
       {
         "command": "aantje.runQuery",
-        "title": "Execute Query on DuckLake",
+        "title": "Execute Query",
         "category": "aantje",
         "icon": "$(play)"
       },
@@ -782,6 +834,26 @@
         "category": "aantje"
       },
       {
+        "command": "aantje.ask",
+        "title": "Ask aantje...",
+        "category": "aantje"
+      },
+      {
+        "command": "aantje.askAboutQuery",
+        "title": "Ask aantje about This Query",
+        "category": "aantje"
+      },
+      {
+        "command": "aantje.askToFix",
+        "title": "Ask aantje to Fix",
+        "category": "aantje"
+      },
+      {
+        "command": "aantje.askToExplain",
+        "title": "Ask aantje to Explain",
+        "category": "aantje"
+      },
+      {
         "command": "aantje.copyCell",
         "title": "Copy Cell",
         "category": "aantje"
@@ -856,48 +928,79 @@
       {
         "id": "aantje.reports",
         "label": "Reports"
+      },
+      {
+        "id": "aantje.fileNotebook",
+        "label": "Create Notebook"
       }
     ],
     "menus": {
+      "aantje.fileNotebook": [
+        {
+          "command": "aantje.fileNotebookExplore",
+          "when": "viewItem =~ /^(fileRoot|fileFolder|file\\.importable(\\.parquet)?)(\\.plain)?$/",
+          "group": "1_read@1"
+        },
+        {
+          "command": "aantje.fileNotebookPandas",
+          "when": "viewItem =~ /^(fileRoot|fileFolder|file\\.importable(\\.parquet)?)(\\.plain)?$/",
+          "group": "1_read@2"
+        },
+        {
+          "command": "aantje.fileNotebookPolars",
+          "when": "viewItem =~ /^(fileRoot|fileFolder|file\\.importable(\\.parquet)?)(\\.plain)?$/",
+          "group": "1_read@3"
+        },
+        {
+          "command": "aantje.fileNotebookDatabase",
+          "when": "viewItem =~ /^(fileRoot|fileFolder|file\\.importable(\\.parquet)?)\\.plain$/",
+          "group": "2_load@1"
+        },
+        {
+          "command": "aantje.fileNotebookLake",
+          "when": "viewItem =~ /^(fileRoot|fileFolder|file\\.importable(\\.parquet)?)$/",
+          "group": "2_load@1"
+        }
+      ],
       "aantje.script": [
         {
           "command": "aantje.scriptSelect",
-          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?|macro|column(\\.member)?|viewColumn|snapshot|detail\\.table|folder\\.(tables|views|macros|columns|viewColumns|partitioning|sortOrder|tags|statistics|history|snapshots))$/",
+          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws|plain))?|schema(\\.main)?(\\.plain)?|table(\\.(azure|plain))?(\\.linked)?(\\.gated)?|view(\\.(azure|plain))?|macro|column(\\.member)?|viewColumn|snapshot|detail\\.(table|index)|folder\\.(tables|views|macros|columns|viewColumns|partitioning|sortOrder|tags|statistics|history|snapshots|constraints|indexes))$/",
           "group": "1_select@1"
         },
         {
           "command": "aantje.scriptInsert",
-          "when": "viewItem =~ /^table(\\.azure)?(\\.linked)?(\\.gated)?$/",
+          "when": "viewItem =~ /^table(\\.(azure|plain))?(\\.linked)?(\\.gated)?$/",
           "group": "1_select@2"
         },
         {
           "command": "aantje.scriptInsertData",
-          "when": "viewItem =~ /^(table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?)$/",
+          "when": "viewItem =~ /^(table(\\.(azure|plain))?(\\.linked)?(\\.gated)?|view(\\.(azure|plain))?)$/",
           "group": "1_select@3"
         },
         {
           "command": "aantje.scriptCreate",
-          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?|macro|column|folder\\.(tables|views|macros|columns|partitioning|sortOrder))$/",
+          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws|plain))?|schema(\\.main)?(\\.plain)?|table(\\.(azure|plain))?(\\.linked)?(\\.gated)?|view(\\.(azure|plain))?|macro|column|detail\\.index|folder\\.(tables|views|macros|columns|partitioning|sortOrder))$/",
           "group": "2_define@1"
         },
         {
           "command": "aantje.scriptAlter",
-          "when": "viewItem =~ /^(table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?|macro|column(\\.member)?|folder\\.(columns|partitioning|sortOrder|tags))$/",
+          "when": "viewItem =~ /^(table(\\.(azure|plain))?(\\.linked)?(\\.gated)?|view(\\.(azure|plain))?|macro|column(\\.member)?|folder\\.(columns|partitioning|sortOrder|tags))$/",
           "group": "2_define@2"
         },
         {
           "command": "aantje.renameObject",
-          "when": "viewItem =~ /^(table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?|column)$/",
+          "when": "viewItem =~ /^(table(\\.(azure|plain))?(\\.linked)?(\\.gated)?|view(\\.(azure|plain))?|column)$/",
           "group": "2_define@3"
         },
         {
           "command": "aantje.scriptDrop",
-          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?|macro|column|folder\\.(tables|views|macros|columns|partitioning|sortOrder|tags))$/",
+          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws|plain))?|schema(\\.main)?(\\.plain)?|table(\\.(azure|plain))?(\\.linked)?(\\.gated)?|view(\\.(azure|plain))?|macro|column|detail\\.index|folder\\.(tables|views|macros|columns|partitioning|sortOrder|tags))$/",
           "group": "3_drop"
         },
         {
           "command": "aantje.generateScripts",
-          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?)$/",
+          "when": "viewItem =~ /^(connection\\.connected(\\.(azure|aws|plain))?|schema(\\.main)?(\\.plain)?)$/",
           "group": "4_generate"
         }
       ],
@@ -960,6 +1063,16 @@
           "group": "navigation@3"
         },
         {
+          "command": "aantje.addDemoConnection",
+          "when": "view == aantje.catalogs",
+          "group": "0_demo@1"
+        },
+        {
+          "command": "aantje.addDuckLakeDemoConnection",
+          "when": "view == aantje.catalogs",
+          "group": "0_demo@2"
+        },
+        {
           "command": "aantje.createAzureLake",
           "when": "view == aantje.catalogs",
           "group": "1_cloud@1"
@@ -998,12 +1111,12 @@
       "view/item/context": [
         {
           "command": "aantje.connect",
-          "when": "view == aantje.catalogs && viewItem =~ /^connection\\.(disconnected|error)(\\.(azure|aws))?$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^connection\\.(disconnected|error)(\\.(azure|aws|plain))?$/",
           "group": "inline@1"
         },
         {
           "command": "aantje.disconnect",
-          "when": "view == aantje.catalogs && viewItem =~ /^connection\\.connected(\\.(azure|aws))?$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^connection\\.connected(\\.(azure|aws|plain))?$/",
           "group": "inline@1"
         },
         {
@@ -1013,17 +1126,17 @@
         },
         {
           "command": "aantje.refresh",
-          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|folder\\.(tables|views|macros)|table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws|plain))?|schema(\\.main)?(\\.plain)?|folder\\.(tables|views|macros)|table(\\.(azure|plain))?(\\.linked)?(\\.gated)?|view(\\.(azure|plain))?)$/",
           "group": "inline@3"
         },
         {
           "command": "aantje.refreshFiles",
-          "when": "view == aantje.catalogs && viewItem =~ /^(folder\\.files|fileRoot|fileFolder)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(folder\\.files|(fileRoot|fileFolder)(\\.plain)?)$/",
           "group": "inline@3"
         },
         {
           "command": "aantje.refreshFiles",
-          "when": "view == aantje.catalogs && viewItem =~ /^(folder\\.files|fileRoot|fileFolder)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(folder\\.files|(fileRoot|fileFolder)(\\.plain)?)$/",
           "group": "1_files@1"
         },
         {
@@ -1118,38 +1231,43 @@
         },
         {
           "command": "aantje.copyName",
-          "when": "view == aantje.catalogs && viewItem =~ /^(schema(\\.main)?|table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?|column(\\.member)?|viewColumn)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(schema(\\.main)?(\\.plain)?|table(\\.(azure|plain))?(\\.linked)?(\\.gated)?|view(\\.(azure|plain))?|column(\\.member)?|viewColumn|attached\\.(database|schema|table|view|column))$/",
           "group": "2_copy@1"
         },
         {
           "command": "aantje.copyDdl",
-          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.(azure|plain))?(\\.linked)?(\\.gated)?|view(\\.(azure|plain))?)$/",
           "group": "2_copy@2"
         },
         {
           "command": "aantje.previewFile",
-          "when": "view == aantje.catalogs && viewItem =~ /^file\\.importable(\\.parquet)?$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^file\\.importable(\\.parquet)?(\\.plain)?$/",
           "group": "1_files@1"
         },
         {
           "command": "aantje.inspectParquetFile",
-          "when": "view == aantje.catalogs && viewItem == file.importable.parquet",
+          "when": "view == aantje.catalogs && viewItem =~ /^file\\.importable\\.parquet(\\.plain)?$/",
           "group": "1_files@2"
         },
         {
           "command": "aantje.copyPath",
-          "when": "view == aantje.catalogs && viewItem =~ /^(fileRoot|fileFolder|file(\\.importable(\\.parquet)?)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(fileRoot|fileFolder|file(\\.importable(\\.parquet)?)?)(\\.plain)?$/",
           "group": "2_copy@1"
         },
         {
           "command": "aantje.scriptImportFile",
-          "when": "view == aantje.catalogs && viewItem =~ /^(fileRoot|fileFolder|file\\.importable(\\.parquet)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(fileRoot|fileFolder|file\\.importable(\\.parquet)?)(\\.plain)?$/",
           "group": "3_import@1"
         },
         {
           "command": "aantje.scriptInsertFile",
-          "when": "view == aantje.catalogs && viewItem =~ /^(fileRoot|fileFolder|file\\.importable(\\.parquet)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(fileRoot|fileFolder|file\\.importable(\\.parquet)?)(\\.plain)?$/",
           "group": "3_import@2"
+        },
+        {
+          "submenu": "aantje.fileNotebook",
+          "when": "view == aantje.catalogs && viewItem =~ /^(fileRoot|fileFolder|file\\.importable(\\.parquet)?)(\\.plain)?$/",
+          "group": "3_import@3"
         },
         {
           "command": "aantje.newQuery",
@@ -1157,13 +1275,18 @@
           "group": "2_query@1"
         },
         {
+          "command": "aantje.ask",
+          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?)$/",
+          "group": "2_query@2"
+        },
+        {
           "command": "aantje.searchData",
-          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|folder\\.tables|table(\\.azure)?(\\.linked)?(\\.gated)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws|plain))?|schema(\\.main)?(\\.plain)?|folder\\.tables|table(\\.(azure|plain))?(\\.linked)?(\\.gated)?)$/",
           "group": "2_query@2"
         },
         {
           "submenu": "aantje.script",
-          "when": "view == aantje.catalogs && viewItem =~ /^(column|column\\.member|connection\\.connected(\\.(azure|aws))?|detail\\.table|macro|schema(\\.main)?|snapshot|table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?|viewColumn|folder\\.(columns|history|macros|partitioning|snapshots|sortOrder|statistics|tables|tags|viewColumns|views))$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(column|column\\.member|connection\\.connected(\\.(azure|aws|plain))?|detail\\.(table|index)|macro|schema(\\.main)?(\\.plain)?|snapshot|table(\\.(azure|plain))?(\\.linked)?(\\.gated)?|view(\\.(azure|plain))?|viewColumn|folder\\.(columns|constraints|history|indexes|macros|partitioning|snapshots|sortOrder|statistics|tables|tags|viewColumns|views))$/",
           "group": "2_script"
         },
         {
@@ -1193,7 +1316,7 @@
         },
         {
           "command": "aantje.copyToConnection",
-          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.(azure|plain))?(\\.linked)?(\\.gated)?|view(\\.(azure|plain))?)$/",
           "group": "3_copy@2"
         },
         {
@@ -1228,22 +1351,22 @@
         },
         {
           "command": "aantje.previewTable",
-          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.(azure|plain))?(\\.linked)?(\\.gated)?|view(\\.(azure|plain))?|attached\\.(table|view))$/",
           "group": "3_data@1"
         },
         {
           "command": "aantje.exportRelation",
-          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.(azure|plain))?(\\.linked)?(\\.gated)?|view(\\.(azure|plain))?|attached\\.(table|view))$/",
           "group": "3_data@2"
         },
         {
           "command": "aantje.createNotebook",
-          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.gated)?|view)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.plain)?(\\.gated)?|view(\\.plain)?)$/",
           "group": "3_data@3"
         },
         {
           "submenu": "aantje.reports",
-          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?|macro)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws|plain))?|schema(\\.main)?(\\.plain)?|table(\\.(azure|plain))?(\\.linked)?(\\.gated)?|view(\\.(azure|plain))?|macro)$/",
           "group": "3_reports"
         },
         {
@@ -1263,7 +1386,7 @@
         },
         {
           "command": "aantje.editComment",
-          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.azure)?(\\.linked)?(\\.gated)?|view(\\.azure)?|column)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(table(\\.(azure|plain))?(\\.linked)?(\\.gated)?|view(\\.(azure|plain))?|column)$/",
           "group": "2_script_comment@1"
         },
         {
@@ -1272,18 +1395,23 @@
           "group": "3_data@1"
         },
         {
+          "command": "aantje.saveDatabaseAs",
+          "when": "view == aantje.catalogs && viewItem == connection.connected.plain",
+          "group": "3_copy@2"
+        },
+        {
           "command": "aantje.showDetails",
-          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|folder\\.tables)$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws|plain))?|schema(\\.main)?(\\.plain)?|folder\\.tables)$/",
           "group": "3_details@1"
         },
         {
           "command": "aantje.filterTree",
-          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|folder\\.(tables|views|macros))$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws|plain))?|schema(\\.main)?(\\.plain)?|folder\\.(tables|views|macros))$/",
           "group": "4_filter@1"
         },
         {
           "command": "aantje.clearTreeFilter",
-          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws))?|schema(\\.main)?|folder\\.(tables|views|macros))$/",
+          "when": "view == aantje.catalogs && viewItem =~ /^(connection\\.connected(\\.(azure|aws|plain))?|schema(\\.main)?(\\.plain)?|folder\\.(tables|views|macros))$/",
           "group": "4_filter@2"
         },
         {
@@ -1313,6 +1441,10 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "aantje.saveDatabaseAs",
+          "when": "false"
+        },
         {
           "command": "aantje.copyCell",
           "when": "false"
@@ -1498,6 +1630,26 @@
           "when": "false"
         },
         {
+          "command": "aantje.fileNotebookExplore",
+          "when": "false"
+        },
+        {
+          "command": "aantje.fileNotebookPandas",
+          "when": "false"
+        },
+        {
+          "command": "aantje.fileNotebookPolars",
+          "when": "false"
+        },
+        {
+          "command": "aantje.fileNotebookDatabase",
+          "when": "false"
+        },
+        {
+          "command": "aantje.fileNotebookLake",
+          "when": "false"
+        },
+        {
           "command": "aantje.showStatistics",
           "when": "false"
         },
@@ -1603,6 +1755,10 @@
         },
         {
           "command": "aantje.showCatalogDashboard",
+          "when": "false"
+        },
+        {
+          "command": "aantje.showDatabaseDashboard",
           "when": "false"
         },
         {
@@ -1764,6 +1920,22 @@
         {
           "command": "aantje.deleteAwsLake",
           "when": "false"
+        },
+        {
+          "command": "aantje.ask",
+          "when": "false"
+        },
+        {
+          "command": "aantje.askAboutQuery",
+          "when": "aantje.queryEditor"
+        },
+        {
+          "command": "aantje.askToFix",
+          "when": "aantje.queryEditor && aantje.queryFailed"
+        },
+        {
+          "command": "aantje.askToExplain",
+          "when": "aantje.queryEditor && aantje.queryHasResults"
         }
       ],
       "aantje.timeTravel": [
@@ -1859,6 +2031,21 @@
           "command": "aantje.saveSelectionAsTemplate",
           "when": "aantje.queryEditor && editorHasSelection",
           "group": "3_aantje@1"
+        },
+        {
+          "command": "aantje.askAboutQuery",
+          "when": "aantje.queryEditor",
+          "group": "4_aantje@1"
+        },
+        {
+          "command": "aantje.askToFix",
+          "when": "aantje.queryEditor && aantje.queryFailed",
+          "group": "4_aantje@2"
+        },
+        {
+          "command": "aantje.askToExplain",
+          "when": "aantje.queryEditor && aantje.queryHasResults && !aantje.queryFailed",
+          "group": "4_aantje@3"
         }
       ],
       "editor/context": [
@@ -1901,6 +2088,21 @@
           "command": "aantje.saveSelectionAsTemplate",
           "when": "editorLangId == sql && aantje.queryEditor && editorHasSelection",
           "group": "3_aantje@1"
+        },
+        {
+          "command": "aantje.askAboutQuery",
+          "when": "editorLangId == sql && aantje.queryEditor",
+          "group": "4_aantje@1"
+        },
+        {
+          "command": "aantje.askToFix",
+          "when": "editorLangId == sql && aantje.queryEditor && aantje.queryFailed",
+          "group": "4_aantje@2"
+        },
+        {
+          "command": "aantje.askToExplain",
+          "when": "editorLangId == sql && aantje.queryEditor && aantje.queryHasResults && !aantje.queryFailed",
+          "group": "4_aantje@3"
         }
       ],
       "webview/context": [
@@ -1938,6 +2140,16 @@
           "command": "aantje.appendResultToTable",
           "when": "webviewId == 'aantje.results' && webviewSection == 'grid' && aantjeReads",
           "group": "3_table@2"
+        },
+        {
+          "command": "aantje.askToFix",
+          "when": "webviewId == 'aantje.results' && aantjeError >= 0",
+          "group": "4_aantje@1"
+        },
+        {
+          "command": "aantje.askToExplain",
+          "when": "webviewId == 'aantje.results' && webviewSection == 'grid'",
+          "group": "4_aantje@2"
         }
       ],
       "aantje.reports": [
@@ -2003,7 +2215,7 @@
         },
         {
           "command": "aantje.showDependencies",
-          "when": "viewItem =~ /^schema(\\.main)?$/",
+          "when": "viewItem =~ /^schema(\\.main)?(\\.plain)?$/",
           "group": "1_schema@6"
         },
         {
@@ -2018,7 +2230,7 @@
         },
         {
           "command": "aantje.showDependencies",
-          "when": "viewItem =~ /^connection\\.connected(\\.(azure|aws))?$/",
+          "when": "viewItem =~ /^connection\\.connected(\\.(azure|aws|plain))?$/",
           "group": "1_lake@7"
         },
         {
@@ -2029,6 +2241,11 @@
         {
           "command": "aantje.showCatalogDashboard",
           "when": "viewItem =~ /^connection\\.connected(\\.(azure|aws))?$/",
+          "group": "1_lake@9"
+        },
+        {
+          "command": "aantje.showDatabaseDashboard",
+          "when": "viewItem == connection.connected.plain",
           "group": "1_lake@9"
         },
         {
@@ -2063,7 +2280,7 @@
         },
         {
           "command": "aantje.showDependencies",
-          "when": "viewItem =~ /^table(\\.azure)?(\\.linked)?(\\.gated)?$/",
+          "when": "viewItem =~ /^table(\\.(azure|plain))?(\\.linked)?(\\.gated)?$/",
           "group": "2_table@4"
         },
         {
@@ -2088,7 +2305,7 @@
         },
         {
           "command": "aantje.showDependencies",
-          "when": "viewItem =~ /^view(\\.azure)?$/",
+          "when": "viewItem =~ /^view(\\.(azure|plain))?$/",
           "group": "3_view@1"
         },
         {
@@ -2219,7 +2436,7 @@
             "default": 25,
             "minimum": 0,
             "maximum": 1000,
-            "markdownDescription": "How many statements the **Query History** of a connection keeps: the statements that the SQL editor ran on it with Execute Query on DuckLake, Run Statement or Execute, newest first. They are kept in the global state of VS Code on this machine, with the SQL text and its literals. Favorites are kept apart from this limit. `0` records nothing, hides the folder and deletes the stored statements and favorites."
+            "markdownDescription": "How many statements the **Query History** of a connection keeps: the statements that the SQL editor ran on it with Execute Query, Run Statement or Execute, newest first. They are kept in the global state of VS Code on this machine, with the SQL text and its literals. Favorites are kept apart from this limit. `0` records nothing, hides the folder and deletes the stored statements and favorites."
           },
           "aantje.explorer.snapshotLimit": {
             "type": "integer",
@@ -2270,7 +2487,7 @@
             "type": "boolean",
             "scope": "machine",
             "default": true,
-            "markdownDescription": "Runs aantje's MCP server on `127.0.0.1`, so that Copilot and Claude Code in VS Code can read the catalog of the connected connections and explain, analyze and profile statements that read. It never writes and never connects a connection. Off stops the server."
+            "markdownDescription": "Runs aantje's MCP server on `127.0.0.1`, so that Copilot and Claude Code in VS Code can read the catalog of the connected connections, the SQL editors of aantje, and explain, analyze and profile statements that read. Its tools never write and never connect a connection; `run_in_editor` runs SQL in a SQL editor only after you say yes in VS Code. Off stops the server."
           },
           "aantje.mcp.maxRows": {
             "type": "integer",
@@ -2287,6 +2504,22 @@
             "minimum": 0,
             "maximum": 1000,
             "markdownDescription": "How many tool calls the **MCP Query History** of a connection keeps: the calls of AI assistants through aantje's MCP server that named the connection while it was connected, newest first, with the tool, the client, the statement or the arguments, the time, the duration and the status. They are kept in the global state of VS Code on this machine, with the secrets that aantje knows masked. `0` records nothing, hides the folder and deletes the stored calls."
+          },
+          "aantje.assistant": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "copilot",
+              "claudeCode"
+            ],
+            "enumDescriptions": [
+              "The assistant that is there; when both are, aantje asks once and remembers the choice.",
+              "GitHub Copilot's chat in VS Code.",
+              "The Claude Code extension."
+            ],
+            "default": "auto",
+            "scope": "machine",
+            "markdownDescription": "The assistant that **Ask aantje...** opens with a prepared question. Both read your connections through the MCP server of aantje (`aantje.mcp.enabled`)."
           }
         }
       },
@@ -2299,7 +2532,7 @@
             "type": "array",
             "scope": "machine",
             "default": [],
-            "markdownDescription": "DuckLake catalog connections. Passwords and tokens are never stored here; aantje keeps them in the VS Code secret storage. Use the **aantje: Add Connection** command instead of editing this by hand.",
+            "markdownDescription": "Connections to DuckLake catalogs and to DuckDB databases without DuckLake. Passwords and tokens are never stored here; aantje keeps them in the VS Code secret storage. Use the **aantje: Add Connection** command instead of editing this by hand.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -2322,9 +2555,10 @@
                     "postgres",
                     "sqlite",
                     "duckdb",
-                    "quack"
+                    "quack",
+                    "plain"
                   ],
-                  "description": "Where the DuckLake metadata is stored. quack: a DuckDB server that serves the catalog over the Quack protocol."
+                  "description": "Where the DuckLake metadata is stored. quack: a DuckDB server that serves the catalog over the Quack protocol. plain: a DuckDB database without DuckLake, in the file of \"path\" or, without a path, in memory."
                 },
                 "host": {
                   "type": "string",
@@ -2558,18 +2792,18 @@
                 },
                 "path": {
                   "type": "string",
-                  "description": "SQLite or DuckDB database file that holds the ducklake_* tables."
+                  "description": "SQLite or DuckDB database file that holds the ducklake_* tables. For plain: the DuckDB database file; absent, the database is in memory and loses what it holds when it disconnects."
                 },
                 "fileRoots": {
                   "type": "array",
                   "items": {
                     "type": "string"
                   },
-                  "description": "Roots of the Files folder below the connection: paths on the storage of the lake, for example s3://bucket/exports/ or an absolute local folder. When set, they replace the default root (the bucket, container or workspace of the data path, or the folder above a local data path). Not for quack."
+                  "description": "Roots of the Files folder below the connection: paths on the storage of the lake, for example s3://bucket/exports/ or an absolute local folder. When set, they replace the default root (the bucket, container or workspace of the data path, or the folder above a local data path). For plain: the folders whose files the database reads, which the Files folder lists; absent, it has no Files folder. Not for quack."
                 },
                 "readOnly": {
                   "type": "boolean",
-                  "description": "Open the SQL editor sessions of this connection read-only. A read-only session refuses statements that change the lake. Absent or false: writable. For a DuckDB file, a writable session locks the file exclusively, so the explorer cannot read it while the editor has it open. The explorer is read-only in either case. Not for quack: a Quack server has no file lock, and what its token may do is decided by the server."
+                  "description": "Open the SQL editor sessions of this connection read-only. A read-only session refuses statements that change the lake. Absent or false: writable. For a DuckDB file, a writable session locks the file exclusively, so the explorer cannot read it while the editor has it open. The explorer is read-only in either case. For plain: the database opens read-only for the explorer, every SQL editor and the MCP server; needs path. Not for quack: a Quack server has no file lock, and what its token may do is decided by the server."
                 },
                 "folder": {
                   "type": "string",
@@ -2733,6 +2967,14 @@
         "id": "aantje.mcp",
         "label": "aantje"
       }
+    ],
+    "chatSkills": [
+      {
+        "path": "./skills/ask-data/SKILL.md"
+      },
+      {
+        "path": "./skills/load-files/SKILL.md"
+      }
     ]
   },
   "scripts": {
@@ -2759,20 +3001,21 @@
     "@duckdb/node-api": "2.0.1-r.1"
   },
   "devDependencies": {
-    "@aws-sdk/client-cloudformation": "3.1161.0",
+    "@aws-sdk/client-cloudformation": "3.1185.0",
     "@aws-sdk/client-ec2": "3.1178.0",
     "@aws-sdk/client-iam": "3.1181.0",
-    "@aws-sdk/client-rds": "3.1169.0",
-    "@aws-sdk/client-s3": "3.1175.0",
+    "@aws-sdk/client-rds": "3.1194.0",
+    "@aws-sdk/client-s3": "3.1185.0",
     "@aws-sdk/client-service-quotas": "3.1181.0",
-    "@aws-sdk/client-sts": "3.1181.0",
+    "@aws-sdk/client-sts": "3.1194.0",
     "@aws-sdk/credential-providers": "3.1175.0",
-    "@aws-sdk/rds-signer": "3.1181.0",
+    "@aws-sdk/rds-signer": "3.1185.0",
+    "@modelcontextprotocol/ext-apps": "1.7.5",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/mocha": "^10.0.10",
     "@types/node": "^24.19.2",
     "@types/pg": "^8.23.1",
-    "@types/sql.js": "^1.4.11",
+    "@types/sql.js": "^1.16.1",
     "@types/vscode": "1.140.0",
     "@vscode/test-cli": "^0.0.15",
     "@vscode/test-electron": "^3.1.0",
@@ -2783,8 +3026,8 @@
     "oxlint-tsgolint": "^7.0.2009",
     "pg": "^8.23.1",
     "prettier": "^3.10.1",
-    "sql-formatter": "15.10.0",
-    "sql.js": "^1.16.0",
+    "sql-formatter": "15.10.1",
+    "sql.js": "^1.17.0",
     "typescript": "~7.0.2",
     "vitest": "^5.1.2",
     "yaml": "2.9.1",

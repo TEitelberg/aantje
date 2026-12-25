@@ -134,7 +134,7 @@ export function schemaReport(left: SchemaSide, right: SchemaSide, comparison: Sc
   ];
   // The names show literally, on one line.
   const title = (side: SchemaSide): string =>
-    `${markdownText(sideName(side, side.schemaName))} @${side.snapshot}`;
+    `${markdownText(sideName(side, side.schemaName))}${side.plain ? '' : ` @${side.snapshot}`}`;
   return [
     `# Schema Compare: ${title(left)} ↔ ${title(right)}`,
     '',

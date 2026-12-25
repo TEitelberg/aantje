@@ -31,7 +31,8 @@ export function performanceTips(
     try {
       return await collectTips(
         {
-          ...(reader ? { reader } : {}),
+          // The table tips are about the data files of a DuckLake; a DuckDB database without DuckLake has none (#512).
+          ...(reader && profile?.kind !== 'plain' ? { reader } : {}),
           // A Quack server reads the data itself; there is no footer to read here.
           ...(profile && profile.kind !== 'quack'
             ? { rowGroups: footerRanges(() => env.quietAccess(profile, undefined)) }

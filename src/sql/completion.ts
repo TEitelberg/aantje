@@ -15,6 +15,8 @@ import { DEFAULT_SCHEMA, nameOf } from './catalog';
 import type { SqlCatalog, SqlEntry } from './catalog';
 import {
   clauseSnippetDrafts,
+  isDuckLake,
+  isDuckLakeFunction,
   lakeCallSnippet,
   namedArgumentDrafts,
   snapshotClauseDrafts,
@@ -133,8 +135,10 @@ function envOf(
       for (const { name } of vocabulary.keywords) keyword(name, group);
     },
     functions: (group, wanted) => {
+      const ducklake = lookup.catalog.plain !== true;
       for (const fn of vocabulary.functions.values()) {
-        if (wanted(fn)) drafts.push(functionDraft(fn, group, lookup.lake));
+        if (wanted(fn) && (ducklake || !isDuckLakeFunction(fn)))
+          drafts.push(functionDraft(fn, group, lookup.lake));
       }
     },
   };
@@ -307,14 +311,13 @@ function settingDrafts({ drafts, vocabulary }: Env): void {
   }
 }
 
-function callDrafts({ drafts, context, vocabulary, lookup, quote }: Env): void {
+function callDrafts(env: Env): void {
+  const { drafts, context, vocabulary, lookup, quote } = env;
   const [first] = context.qualifier;
   if (first === undefined) {
-    drafts.push(lakeDraft(lookup.lake, 0, quote));
-    for (const fn of vocabulary.functions.values()) {
-      if (fn.procedure) drafts.push(functionDraft(fn, 1, lookup.lake));
-    }
-  } else if (context.qualifier.length === 1 && sameIdentifier(first, lookup.lake)) {
+    if (isDuckLake(env)) drafts.push(lakeDraft(lookup.lake, 0, quote));
+    env.functions(1, (fn) => fn.procedure);
+  } else if (isDuckLake(env) && context.qualifier.length === 1 && sameIdentifier(first, lookup.lake)) {
     for (const fn of vocabulary.lakeFunctions.values()) {
       if (fn.procedure) drafts.push(functionDraft(fn, 0, lookup.lake));
     }
@@ -327,7 +330,7 @@ async function relationDrafts(env: Env): Promise<void> {
 }
 
 async function unqualifiedRelationDrafts(env: Env): Promise<void> {
-  const { drafts, context, vocabulary, lookup, quote } = env;
+  const { drafts, context, lookup, quote } = env;
   const from = context.position === 'from';
   for (const name of context.ctes) {
     drafts.push({
@@ -361,9 +364,7 @@ async function unqualifiedRelationDrafts(env: Env): Promise<void> {
   }
   if (!from) return;
   await macroDrafts(env, DEFAULT_SCHEMA, 'table', 2);
-  for (const fn of vocabulary.functions.values()) {
-    if (fn.relation) drafts.push(functionDraft(fn, 4, lookup.lake));
-  }
+  env.functions(4, (fn) => fn.relation);
 }
 
 /**
@@ -436,7 +437,7 @@ async function qualifiedRelationDrafts(env: Env): Promise<void> {
 
 function lakeRelationDrafts({ drafts, context, vocabulary, lookup, quote }: Env): void {
   for (const schema of lookup.schemas) drafts.push(schemaDraft(schema, quote(schema.name), 0));
-  if (context.position !== 'from') return;
+  if (context.position !== 'from' || lookup.catalog.plain === true) return;
   for (const fn of vocabulary.lakeFunctions.values()) {
     if (fn.relation) drafts.push(functionDraft(fn, 1, lookup.lake));
   }

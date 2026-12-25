@@ -1,4 +1,5 @@
 import { createTableDdl } from '../catalog/ddl';
+import type { EngineTableDdl } from '../catalog/model';
 import { allNeeding, columnFragments, isStatement } from './check';
 import type { CatalogCheck } from './check';
 import type { TableState } from './table-state';
@@ -49,6 +50,25 @@ export function tableDdl(
     create: created.statement,
     live: isStatement(created.statement),
     followUps: tableSteps(state, bare, check),
+  };
+}
+
+/**
+ * `built` with the CREATE TABLE and the indexes that a DuckDB database keeps of the table (#512), with its keys and
+ * checks, in place of the CREATE TABLE built from the columns; each statement is checked as catalog text. The
+ * follow-ups (the comments) stay: the engine's DDL has none.
+ */
+export function withKeptDdl(built: TableDdl, kept: EngineTableDdl, check: CatalogCheck): TableDdl {
+  const checked = [kept.table, ...kept.indexes].map((statement) =>
+    check(statement, [statement.replace(/;\s*$/, '')]),
+  );
+  const [table, ...indexes] = checked.map(({ statement }) => statement);
+  const live = table !== undefined && isStatement(table);
+  return {
+    notes: [...new Set(checked.flatMap((entry) => entry.notes))],
+    create: [table ?? '', ...(live ? indexes : allNeeding(indexes))].join('\n'),
+    live,
+    followUps: built.followUps,
   };
 }
 

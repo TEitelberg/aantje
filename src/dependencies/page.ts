@@ -75,7 +75,7 @@ function headerText(current: DependenciesData): { readonly title: string; readon
         : reportHeading('Column Lineage', lineageName(current, lineage.focus));
   return {
     title,
-    subtitle: `${current.connection} · snapshot @${current.snapshot}${node ? ` · ${DEPENDENCIES_KIND_LABEL[node.kind]}` : ` · ${current.nodes.length} objects with dependencies`}`,
+    subtitle: `${current.connection}${current.plain ? '' : ` · snapshot @${current.snapshot}`}${node ? ` · ${DEPENDENCIES_KIND_LABEL[node.kind]}` : ` · ${current.nodes.length} objects with dependencies`}`,
   };
 }
 

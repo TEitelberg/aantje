@@ -1,4 +1,4 @@
-import type { CatalogInfo } from '../catalog/model';
+import type { CatalogInfo, CatalogReader } from '../catalog/model';
 import type { OpenedCatalog } from '../catalog/open';
 import { globalValue } from '../catalog/model';
 import { secretsOf } from '../data/errors';
@@ -7,6 +7,7 @@ import { probeStatement } from '../data/store-sql';
 import type { DataAccess } from '../data/types';
 import { AantjeError, isAantjeError, userMessageOf } from '../errors';
 import { maskSecrets } from '../secrets';
+import { groupedPlural } from '../shell/numbers';
 import { locate } from '../storage/location';
 
 /** What a connection test found: the catalog, its data path, and whether the storage was asked. */
@@ -15,7 +16,20 @@ export interface TestedConnection extends CatalogInfo {
   readonly dataPath?: string | null;
   /** `reachable`: the storage answered; `skipped`: a local data path, nothing to sign in to. */
   readonly storage?: 'reachable' | 'skipped';
+  /** What a DuckDB database without DuckLake holds (#512). */
+  readonly contents?: DatabaseContents;
 }
+
+export interface DatabaseContents {
+  readonly schemas: number;
+  readonly tables: number;
+  readonly views: number;
+  /** The database holds the tables of a DuckLake catalog (`ducklake_metadata`): it may be meant as a DuckLake. */
+  readonly ducklake: boolean;
+}
+
+/** The DuckLake catalog in a DuckDB file keeps its metadata in this table of the schema `main`. */
+const DUCKLAKE_TABLE = 'ducklake_metadata';
 
 /** Asks the object store below `dataPath` for one answer through the engine; rejects with a `LakeFailure`. */
 export type StorageProbe = (access: DataAccess, dataPath: string) => Promise<void>;
@@ -43,19 +57,33 @@ export interface ConnectionTestDeps {
  * of the access. A failure of the catalog keeps its error code.
  */
 export async function testCatalogAndStorage(deps: ConnectionTestDeps): Promise<TestedConnection> {
-  let info: CatalogInfo;
+  let info: CatalogInfo | undefined;
   let dataPath: string | null;
   try {
     const opened = await deps.open();
     try {
       info = opened.info;
+      if (info.plain) {
+        return {
+          ...info,
+          dataPath: null,
+          storage: 'skipped',
+          contents: await contentsOf(opened.reader, info.latestSnapshot),
+        };
+      }
       dataPath = globalValue(await opened.reader.metadata(), 'data_path');
     } finally {
       await opened.reader.close();
     }
   } catch (error) {
     throw isAantjeError(error)
-      ? new AantjeError(error.code, `The catalog cannot be opened: ${error.userMessage}`, { cause: error })
+      ? new AantjeError(
+          error.code,
+          `${info === undefined ? 'The catalog' : 'The database'} cannot be opened: ${error.userMessage}`,
+          {
+            cause: error,
+          },
+        )
       : error;
   }
   const tested: TestedConnection = { ...info, dataPath };
@@ -98,13 +126,41 @@ function storageFailure(error: unknown, access: DataAccess | undefined): AantjeE
   });
 }
 
+// A database has no snapshots: its reader takes any id; `latestSnapshot` counts its readers.
+async function contentsOf(reader: CatalogReader, snapshot: number): Promise<DatabaseContents> {
+  const [schemas, entries] = await Promise.all([reader.schemas(snapshot), reader.entries(snapshot)]);
+  const tables = entries.filter((entry) => entry.kind === 'table');
+  return {
+    schemas: schemas.length,
+    tables: tables.length,
+    views: entries.length - tables.length,
+    ducklake: tables.some((table) => table.schemaName === 'main' && table.name === DUCKLAKE_TABLE),
+  };
+}
+
 /** The line after a successful test. */
 export function successText(name: string, tested: TestedConnection): string {
+  return `The connection "${name}" works. ${testedText(tested)}`;
+}
+
+/** What the test found, for the line after it and after a save. */
+export function testedText(tested: TestedConnection): string {
+  const { plain, contents } = tested;
+  if (plain) {
+    const where = plain.inMemory
+      ? 'a database in memory'
+      : `the database "${plain.catalog}"${plain.readOnly ? ', read-only' : ''}`;
+    const holds =
+      contents === undefined
+        ? ''
+        : ` It holds ${groupedPlural(contents.schemas, 'schema')}, ${groupedPlural(contents.tables, 'table')} and ${groupedPlural(contents.views, 'view')}.`;
+    return `DuckDB ${plain.version}, ${where}.${holds}`;
+  }
   const storage =
     tested.storage === 'reachable'
       ? ' The storage is reachable.'
       : tested.storage === 'skipped'
         ? ' The data path is local, so no storage was tested.'
         : '';
-  return `The connection "${name}" works. DuckLake spec version ${tested.specVersion}, latest snapshot ${tested.latestSnapshot}.${storage}`;
+  return `DuckLake spec version ${tested.specVersion}, latest snapshot ${tested.latestSnapshot}.${storage}`;
 }

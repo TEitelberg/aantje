@@ -15,6 +15,7 @@ The command is in the Command Palette (**aantje: Schema Compare...**) and in the
 - Cancelling a picker does nothing.
 - Each side is read at the snapshot that its tree shows. The pickers, the titles and the report name it (`@56`).
 - Both sides come from the catalog through the read-only drivers: no DuckDB engine, no trust question, no data files. A progress notification with **Cancel** runs while it reads.
+- A DuckDB database without DuckLake ([DuckDB without DuckLake](plain-duckdb.md)) is read from the database that its connection holds open. It has no snapshot, so nothing names one for it, and no partitioning or sort order: as soon as one side is such a database, the comparison and the script leave them out. With it as the target, Script as Update changes a column to any type, not only to a wider one; DuckDB fails the statement when a stored value does not cast.
 
 ## Two tables
 
@@ -283,9 +284,15 @@ COMMIT;
 - The only text from the catalog in a statement is the SQL type of a column whose types differ, and only when it is plain SQL: words, numbers, spaces, `,()[]` and quoted names (`isSafeType` in `src/data-compare/model.ts`).
 - The engine of the compare attaches both lakes read-only, locks its configuration and loads no extension after the setup; it reads tables only, after the checks of a read. Its messages are masked with the secrets of both lakes, and so are those of a session with an attached source.
 
+### Data Compare with a DuckDB database without DuckLake
+
+When a side is a connection of the kind **DuckDB (without DuckLake)** ([DuckDB without DuckLake](plain-duckdb.md)), the compare runs in the database of that connection, the target's when both are one, and attaches the other side under a name of its own for the read: a lake read-only at the snapshot that its tree shows, or the file of another DuckDB connection read-only. It detaches it, with its secrets, when the read ends. Such a side has no snapshot, so the grid, the messages and the script name none. Two DuckDB connections compare only when the source's file can be attached: not while a database of this window holds it read/write, and not when it lives in memory.
+
+Script as Update opens as Copy to Connection does ([DDL generation](ddl.md#with-a-duckdb-database-without-ducklake)): a database as the target attaches the source read-only; a lake as the target is attached read/write to a document of the source's database, between `USE "target_lake"` and `USE` of the database's name. A source without snapshot is read as it is when the statements run, which a header line says.
+
 ### Known limits of Data Compare
 
-- Views, two whole schemas and sources other than a DuckLake table are not compared.
+- Views, two whole schemas and sources other than a table of a DuckLake or of a DuckDB database are not compared.
 - Both tables are read in full; a large table takes its time, and **Cancel** stops it.
 - A key column whose types differ matches through `TRY_CAST`: a value that does not convert would become NULL, so such a key column stops the compare instead.
 - The storage secret of each lake is limited by its data path; two lakes whose data paths lie one inside the other and whose credentials differ can read the inner one with the outer one's credentials. Two Quack connections of one server share the scope of their token.

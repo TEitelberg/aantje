@@ -58,6 +58,8 @@ function statementRows(host: HostPort, run: ResultsRunState, statement: Statemen
   cell.setAttribute('colspan', '5');
   cell.append(el('div', 'message', statement.error.message), goTo);
   const failed = el('tr', 'err');
+  // The context menu of an error offers Ask aantje to Fix; the extension reads the error from its own run.
+  failed.setAttribute('data-vscode-context', JSON.stringify({ aantjeError: statement.index }));
   failed.append(cell);
   return [row, failed];
 }

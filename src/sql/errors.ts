@@ -75,10 +75,12 @@ const RULES: readonly Rule[] = [
     pattern:
       /Cannot execute statement of type "[A-Z_ ]+" on database "([^"]+)" which is attached in read-only mode/,
     code: 'QUERY_FAILED',
-    text: ([, database], { mode }) =>
-      (database === 'lake' || database === '__ducklake_metadata_lake') && mode === 'read-only'
-        ? READ_ONLY_TEXT
-        : `The database "${database}" is attached read-only, so the statement cannot change it.`,
+    text: ([, database], { mode, kind }) =>
+      kind === 'plain' && mode === 'read-only'
+        ? `The connection opens the database "${database}" read-only, so the statement cannot change it. Edit Connection can open it for writing.`
+        : (database === 'lake' || database === '__ducklake_metadata_lake') && mode === 'read-only'
+          ? READ_ONLY_TEXT
+          : `The database "${database}" is attached read-only, so the statement cannot change it.`,
   },
   {
     // Maintenance calls (merge, flush, CHECKPOINT) only fail when they commit to the read-only catalog.

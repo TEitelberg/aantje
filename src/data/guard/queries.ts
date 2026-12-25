@@ -16,7 +16,7 @@ export const METADATA = metadataOf(LAKE);
 // `foldIdentifier` does it in text; `lower()` would also fold other letters and report names as equal that DuckDB tells
 // apart.
 const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-const foldSql = (expression: string): string =>
+export const foldSql = (expression: string): string =>
   `translate(${expression}, '${UPPER}', '${UPPER.toLowerCase()}')`;
 
 // Every function of the DuckLake extension, `ducklake_<name>`. The lake catalog offers some of them as `lake.<name>()`
@@ -31,7 +31,7 @@ export function engineVersionQuery(): string {
   return `SELECT v.library_version, e.extension_version FROM pragma_version() v LEFT JOIN duckdb_extensions() e ON e.extension_name = 'ducklake'`;
 }
 
-const inNames = (expression: string, names: ReadonlySet<string>): string =>
+export const inNames = (expression: string, names: ReadonlySet<string>): string =>
   `${foldSql(expression)} IN (${[...names].map(quoteLiteral).join(', ')})`;
 
 // The tables and views that DuckDB resolves a request to: it folds the case of ASCII letters in schema and name, so
@@ -42,6 +42,16 @@ export function relationsQuery(table: TableRef, snapshot: string, alias: string 
   const found = (kind: string, relation: string, column: string): string =>
     `SELECT '${kind}' FROM ${metadata}.${relation} r JOIN ${metadata}.ducklake_schema s ON s.schema_id = r.schema_id WHERE ${foldSql('s.schema_name')} = ${quoteLiteral(foldIdentifier(table.schema))} AND ${foldSql(`r.${column}`)} = ${quoteLiteral(foldIdentifier(table.table))} AND ${visible('r', snapshot)} AND ${visible('s', snapshot)}`;
   return `${found('view', 'ducklake_view', 'view_name')} UNION ALL ${found('table', 'ducklake_table', 'table_name')}`;
+}
+
+/**
+ * The tables and views of a DuckDB database without DuckLake (#512) that DuckDB resolves a request to, as the lake's
+ * `relationsQuery` does: more than one differ only in the case of their names.
+ */
+export function plainRelationsQuery(table: TableRef, catalog: string): string {
+  const found = (kind: string, from: string, column: string): string =>
+    `SELECT '${kind}' FROM ${from}() WHERE database_name = ${quoteLiteral(catalog)} AND NOT internal AND ${foldSql('schema_name')} = ${quoteLiteral(foldIdentifier(table.schema))} AND ${foldSql(column)} = ${quoteLiteral(foldIdentifier(table.table))}`;
+  return `${found('view', 'duckdb_views', 'view_name')} UNION ALL ${found('table', 'duckdb_tables', 'table_name')}`;
 }
 
 // The snapshot that DuckLake reads the lake at in the transaction that runs it, as an SQL expression: the first read of the

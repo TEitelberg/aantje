@@ -52,6 +52,9 @@ export interface ImportEnv {
   readonly openSql: (connectionId: string, text: string) => Promise<void>;
 }
 
+/** What choosing a source and a new table needs: the tree's listing and reader, and the questions. */
+export type SourceEnv = Pick<ImportEnv, 'tree' | 'ui'>;
+
 const NO_FILES =
   'This folder holds no CSV, Parquet or JSON files on its level. Excel files are imported one file at a time.';
 
@@ -61,7 +64,7 @@ const DEEPEST = 8;
 const NONE_BELOW = `No CSV, Parquet or JSON files on the level of this folder or in its first subfolders, down to ${DEEPEST} levels. Excel files are imported one file at a time.`;
 
 /** The children of a folder; a level that the storage refused or that is not listed throws with the reason. */
-async function listed(env: ImportEnv, node: TreeNode): Promise<TreeNode[]> {
+async function listed(env: SourceEnv, node: TreeNode): Promise<TreeNode[]> {
   const children = await env.tree.children(node);
   // The reason rather than that the level holds no files. The message that counts the entries a level does not show
   // is no failure: the level counts with what it shows.
@@ -88,7 +91,7 @@ const subfolders = (children: readonly TreeNode[]): TreeNode[] =>
  * subfolder, so the kind goes without it.
  */
 function groupOf(
-  env: ImportEnv,
+  env: SourceEnv,
   title: string,
   groups: readonly SuffixGroup[],
   below: boolean,
@@ -136,7 +139,7 @@ function levelOf(folders: readonly TreeNode[]): FoundLevel {
  * depth.
  */
 async function filesBelow(
-  env: ImportEnv,
+  env: SourceEnv,
   children: readonly TreeNode[],
 ): Promise<{ levels: FoundLevel[]; groups: SuffixGroup[] } | undefined> {
   const levels: FoundLevel[] = [];
@@ -172,7 +175,7 @@ function takenBy(chosen: readonly FolderLevel[], name: string): string | undefin
 
 /** Asks for the column of each level. Escape or an empty name cancels; the column of an earlier level is refused. */
 async function columnsOf(
-  env: ImportEnv,
+  env: SourceEnv,
   title: string,
   levels: readonly FoundLevel[],
 ): Promise<FolderLevel[] | undefined> {
@@ -203,7 +206,7 @@ async function columnsOf(
  * to read them all, the kind when there are several, and the column of each level.
  */
 async function sourceBelow(
-  env: ImportEnv,
+  env: SourceEnv,
   folder: string,
   children: readonly TreeNode[],
   title: string,
@@ -237,7 +240,11 @@ async function sourceBelow(
  * What a node reads: the file itself, or the files of one kind on the level of a folder (asked when several). A folder
  * whose level holds no such files but subfolders reads the files below them.
  */
-async function sourceOf(env: ImportEnv, node: TreeNode, title: string): Promise<ImportSource | undefined> {
+export async function sourceOf(
+  env: SourceEnv,
+  node: TreeNode,
+  title: string,
+): Promise<ImportSource | undefined> {
   const { ref } = node;
   if (ref.kind === 'file') {
     const type = fileTypeOf(ref.entry.name);
@@ -255,7 +262,8 @@ async function sourceOf(env: ImportEnv, node: TreeNode, title: string): Promise<
   return undefined;
 }
 
-function nameOf(ref: NodeRef): string {
+/** The name of a file, or of the last folder of a folder's path. */
+export function nameOf(ref: NodeRef): string {
   if (ref.kind === 'file') return ref.entry.name;
   if (ref.kind === 'fileFolder')
     return (
@@ -267,8 +275,9 @@ function nameOf(ref: NodeRef): string {
   return '';
 }
 
-async function newTable(
-  env: ImportEnv,
+/** Asks for the schema and the name of a new table. */
+export async function newTable(
+  env: SourceEnv,
   reader: CatalogReader,
   snapshot: SnapshotId,
   proposal: string,
@@ -287,7 +296,7 @@ async function newTable(
 }
 
 async function existingTable(
-  env: ImportEnv,
+  env: SourceEnv,
   reader: CatalogReader,
   snapshot: SnapshotId,
   title: string,
@@ -296,7 +305,7 @@ async function existingTable(
     .filter((entry) => entry.kind === 'table')
     .toSorted((a, b) => collator.compare(a.schemaName, b.schemaName) || collator.compare(a.name, b.name));
   if (tables.length === 0) {
-    env.ui.info('The lake has no table to insert into.');
+    env.ui.info('There is no table to insert into.');
     return undefined;
   }
   return env.ui.pick(

@@ -78,6 +78,8 @@ export interface DetailsData {
   readonly inlined: 'counted' | 'older' | 'failed' | 'partial';
   /** False when the dependencies could not be read. */
   readonly dependencies: boolean;
+  /** A DuckDB database without DuckLake (#512): the columns of files, inlined rows, layout and snapshots are left out. */
+  readonly plain?: true;
 }
 
 export const TABS = [
@@ -238,6 +240,23 @@ export const MACRO_COLUMNS: readonly Column<DetailsMacro>[] = [
 ];
 
 export const OBJECT_COLUMN_KEYS = OBJECT_COLUMNS.map(({ key }) => key);
+
+// What only a DuckLake has: data files, inlined rows, partitioning and sort order, and the snapshots of a change.
+const LAKE_COLUMNS: ReadonlySet<string> = new Set([
+  'size',
+  'files',
+  'smallFiles',
+  'deleteFiles',
+  'inlinedRows',
+  'partitioning',
+  'sortOrder',
+  'lastChange',
+  'created',
+]);
+
+/** The columns of the tables and views that the report has: a DuckDB database without DuckLake has fewer. */
+export const objectColumns = (data: Pick<DetailsData, 'plain'>): readonly Column<DetailsObject>[] =>
+  data.plain ? OBJECT_COLUMNS.filter(({ key }) => !LAKE_COLUMNS.has(key)) : OBJECT_COLUMNS;
 export const SORT_KEYS = [...new Set([...OBJECT_COLUMN_KEYS, ...MACRO_COLUMNS.map(({ key }) => key)])];
 
 /** The columns shown until the user chooses others. */
@@ -318,13 +337,24 @@ export function shownList(
       cells: rows.map((row) => MACRO_COLUMNS.map((c) => c.cell(row, data))),
     };
   }
-  const columns = OBJECT_COLUMNS.filter(({ key }) => view.columns.includes(key));
+  const columns = objectColumns(data).filter(({ key }) => view.columns.includes(key));
   const rows = sorted(matching(data.objects, view.filter), OBJECT_COLUMNS, view.sort);
   return { columns, rows, cells: rows.map((row) => columns.map((c) => c.cell(row, data))) };
 }
 
 /** The notes under the list: what the figures leave out. */
 export function detailsNotes(data: DetailsData): string[] {
+  if (data.plain) {
+    return [
+      ...(data.objectCount > data.objects.length
+        ? [
+            `${count(data.objectCount - data.objects.length)} more tables and views are not part of this report (limit: ${OBJECT_LIMIT}).`,
+          ]
+        : []),
+      'Rows are the estimate of DuckDB.',
+      ...(data.dependencies ? [] : ['The dependencies could not be read.']),
+    ];
+  }
   return [
     ...(data.objectCount > data.objects.length
       ? [

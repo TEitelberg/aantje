@@ -1,6 +1,7 @@
 import type { SnapshotId } from '../catalog/model';
 import type { ConnectionProfile } from '../connections/profile';
 import type { Logger } from '../log';
+import type { PlainLease } from '../plain/registry';
 import type { ResolvedStorage } from '../storage/config';
 
 export const PREVIEW_LIMIT = 1000;
@@ -11,6 +12,11 @@ export const FILE_PREVIEW_LIMIT = 10_000;
 export interface TableRef {
   readonly schema: string;
   readonly table: string;
+  /**
+   * The database of a table attached to the shared DuckDB of a DuckDB database without DuckLake (#552); without it the
+   * table is the connection's own.
+   */
+  readonly catalog?: string;
 }
 
 export type GridValue = string | number | boolean | null;
@@ -84,6 +90,11 @@ export interface DataAccess {
   readonly extensionTimeoutMs?: number;
   /** Where failures that cannot be reported to the caller go, e.g. an engine that does not close cleanly. */
   readonly log?: Pick<Logger, 'warn'>;
+  /**
+   * The shared database of a `plain` connection (#512), which the access factory sets for one: a read takes a connection
+   * of it instead of attaching a lake in an engine of its own.
+   */
+  readonly plainDatabase?: () => Promise<PlainLease>;
 }
 
 /** A column of a table or view as DuckDB resolves it. */

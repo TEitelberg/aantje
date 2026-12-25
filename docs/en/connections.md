@@ -19,13 +19,14 @@
 
 ## Profile model
 
-A profile says where the DuckLake metadata tables (`ducklake_*`) are stored. The `kind` selects one of three shapes; all have an `id` and a `name`.
+A profile says where the DuckLake metadata tables (`ducklake_*`) are stored, or, for the kind `plain`, which DuckDB database opens without DuckLake. The `kind` selects one of four shapes; all have an `id` and a `name`.
 
 | Kind               | Further fields                                                                                                                                                                                                                              |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `postgres`         | `host`, `port` (default 5432), `database`, `user`, optional `metadataSchema`, `ssl` (default `true`; `false` for `localhost`, `127.0.0.1` and `::1`), optional `storage`, `fileRoots`, `azureAuth` and `azureTenant`; legacy `azureAccount` |
 | `sqlite`, `duckdb` | `path` of the database file, optional `storage` and `fileRoots`                                                                                                                                                                             |
 | `quack`            | `host` (not `quack`), `port` (default 9494), `ssl` (default as for `postgres`), optional `fingerprint`                                                                                                                                      |
+| `plain`            | optional `path` of a DuckDB database file (none: a database in memory), `fileRoots`, `storage` for folders on a storage, `readOnly`; see [DuckDB without DuckLake](plain-duckdb.md)                                                         |
 
 A `quack` profile is a DuckDB server that serves the catalog over Quack. It reuses the `ssl` property of `postgres`, with the same meaning and the same default rule (`defaultSsl`), instead of a new `tls` property: one TLS property, one wizard question. `fingerprint` is the SHA-256 fingerprint of the server certificate, 64 hex digits with or without colons, stored as `AB:CD:...` (`normalizeFingerprint`). It pins that certificate instead of the system trust store and needs `ssl: true`. The host name `quack` is refused (`validateQuackHost`), because the quack client then parses `quack:quack:<port>` wrongly.
 
@@ -125,6 +126,7 @@ The storage entry is bound the same way, to the service it was entered for: the 
 - `name` is required and unique, ignoring case and surrounding spaces.
 - `postgres`: `host` (no spaces, not a URL), `database` and `user` are required; `port` is an integer from 1 to 65535; `ssl` and `readOnly` are booleans. A text such as `"true"` is rejected, not guessed.
 - `sqlite` and `duckdb`: `path` is required, must not be wrapped in quotes and must name the file, not a folder: a path that ends with `/` or `\` is refused. A leading `~` is the home folder of the user that runs the extension host (on the server in code-server or a remote window).
+- `plain`: `path` is optional and checked as for `duckdb`; `readOnly` without `path` is refused, as a database in memory starts empty.
 - `quack`: `host` is required and must not be `quack`; `port` and `ssl` as for `postgres`; `fingerprint` must be a SHA-256 fingerprint and needs `"ssl": true`; `readOnly` is refused.
 - `storage` (`postgres`, `sqlite`, `duckdb`): an object with a known `kind` and `signIn`; `s3` needs exactly one of `endpoint` and `accountId`; `azure` needs `account`; a service principal needs `tenant` and `clientId`; a field that its kind does not have, or that belongs to another sign-in, is refused by name. `storage` with `kind: "quack"` or together with `azureAccount` is refused.
 - `fileRoots` (`postgres`, `sqlite`, `duckdb`): a list of paths that are not empty and hold no control character; an empty list means the default root. Refused for `quack`.
@@ -167,7 +169,7 @@ Passwords exist only in the secret storage and in memory while the wizard or a c
 
 `openWithPassword(profile, deps)` is what the tree calls when a connection is expanded, connected or refreshed, and what Test Connection calls. It takes the store, `open(profile, password)` (`openCatalog`, which rejects with an `AantjeError` and leaves nothing open) and `askPassword(profile, previousRejected)` (a masked input box).
 
-1. A `sqlite` or `duckdb` profile opens without a password. Nobody is asked.
+1. A `sqlite`, `duckdb` or `plain` profile opens without a password. Nobody is asked. A `plain` profile opens its database once for the explorer, the SQL editors and the MCP server ([DuckDB without DuckLake](plain-duckdb.md#one-duckdb-per-connection)).
 2. A `postgres` or `quack` profile opens with the stored password or token, or without one when none is stored. If that works, the user is never asked.
 3. Only `AUTH_FAILED` leads to a question (the server wants a password and none is stored, the password is wrong, or the user is not accepted). For Quack that is `Authentication failed` (the server refused the token) or `Could not find a Quack authentication token` (none is stored; the client refuses before it sends anything). `previousRejected` is `true` when a stored password was refused. The prompt says Token instead of Password for a Quack connection.
 4. A cancelled or empty answer throws the original error.
@@ -182,7 +184,7 @@ The flows take a `WizardUi` and `WizardDeps` (`store`, `testConnection`, `certif
 
 ### Add
 
-1. Pick the kind: PostgreSQL, SQLite, DuckDB or DuckDB + Quack.
+1. Pick the kind: PostgreSQL, SQLite, DuckDB, DuckDB + Quack or DuckDB (without DuckLake), whose questions are in [DuckDB without DuckLake](plain-duckdb.md#adding-one).
 2. Name, then for PostgreSQL host, port (prefilled 5432), database, the sign-in (Password or Microsoft Entra ID, [below](#signing-in-with-microsoft-entra-id)), user, the TLS choice and the password (masked, may stay empty; not with Entra); for SQLite and DuckDB the path of the file (not of a folder; a leading `~` is the home folder); for DuckDB + Quack host, port (prefilled 9494), the TLS choice, the certificate (only with TLS) and the token (masked, required). The last catalog question for PostgreSQL, SQLite and DuckDB is the read-only choice; Quack has none. Steps are numbered, for example `Add Connection (1/11)` for PostgreSQL with a password and `(1/5)` for the file kinds; the total follows the answers that decide which questions come.
 3. For PostgreSQL, SQLite and DuckDB the wizard continues with the storage of the data files ([Storage](#storage)).
 4. The last question of every kind is the environment: a pick of **None** (preselected), `dev`, `test`, `staging`, `prod` or **Other...**, which asks for a name of your own, then, unless it is None, a pick of the colour: **None** (the label only) or one of the six chart colours. It changes nothing of what the questions before set up.
@@ -259,6 +261,17 @@ The same questions, prefilled. TLS and read-only list the current value first. T
 ### Remove
 
 A confirmation names the connection and says that the catalog is not touched; for PostgreSQL and Quack also that the stored password (the token, for Quack) is deleted too, and the stored storage sign-in of a connection that has one. Only then are the entry and the secret deleted.
+
+## The DuckLake demo
+
+**Add DuckLake Demo Connection**, in the welcome of the explorer, in the `...` menu of its title and in the Command Palette, adds **Oog Shop Lake (demo)**: the shop of the [DuckDB demo](plain-duckdb.md#the-demo) as a DuckLake whose catalog is a DuckDB file, made for trying the features of a lake without one of your own.
+
+- **What it holds.** The schemas `shop` and `gold` with the rows of the DuckDB demo. DuckLake has no user-defined types, sequences, keys, `CHECK` constraints or indexes, so the tables of `shop` keep `NOT NULL` and the defaults and the status of an order is a `VARCHAR`. The orders are partitioned by year and month, the order lines and the fact table `gold.fact_sales` are sorted. The views and the macros of `gold` are there too.
+- **Its history.** The lake is built in steps, each a snapshot with an author and a commit message: the tables, the master data, the orders of each quarter of 2025, the returns, the star schema, then a price raise (an update), the removal of the cancelled orders (a delete, with delete files) and a new column `loyalty_points` (a change of the schema). Snapshots, Show Changes, Time travel, Compare and the Files folder have something to show.
+- **How it is made.** The extension ships no lake, only the SQL script `src/demo/ducklake-shop.sql`. The bundled DuckDB builds the shop of the DuckDB demo in memory and copies it into a new lake in the global storage of the extension (`demo-lake/oog-shop.ducklake`, the data files in `oog-shop.ducklake.files`), in a few seconds. DuckLake keeps the absolute path of the data files in the catalog, so the lake is built where it stays.
+- **Read-only.** The connection is read-only, so that the explorer and the SQL documents read the lake at the same time: a session that writes to a lake in a DuckDB file holds the file alone. **Toggle Read-only Session** lets a document write; the explorer lets go of the lake while it does. aantje trusts the views of the demo lake, which it wrote itself.
+- **The queries.** The command connects the lake and opens a SQL document with queries of the snapshots, a table at an earlier snapshot, the rows a snapshot changed, the data files and the reports, and a change of your own with a commit message.
+- **Open and Reset.** As for the DuckDB demo: **Open** connects the lake and opens the document again, **Reset** closes the explorer and the SQL sessions of the lake and builds it again; what you changed in it is lost.
 
 ## Provisioning with machine settings
 

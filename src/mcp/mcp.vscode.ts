@@ -4,7 +4,7 @@
 // machine of the extension host, where Claude Code runs too.
 import { execFile } from 'node:child_process';
 import { copyFile, mkdir, readFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import * as vscode from 'vscode';
@@ -12,6 +12,7 @@ import { shownSnapshot } from '../actions';
 import type { Register } from '../command.vscode';
 import type { ConnectionProfile } from '../connections/profile';
 import type { DataAccessFactory } from '../data/resolve';
+import type { ResultsRunState } from '../grid/results-model';
 import type { SqlParser, SqlTokenizer } from '../dependencies/parser';
 import type { Logger, SecretRegistry } from '../log';
 import type { IcebergCopies } from '../iceberg/records';
@@ -19,6 +20,7 @@ import type { IcebergStatuses } from '../iceberg/service';
 import type { IcebergTargetStore } from '../iceberg/store';
 import { REQUEST_SYNC } from '../iceberg/sync-request';
 import type { RequestedSync } from '../iceberg/sync-request';
+import type { QueryEditors } from '../sql/editor';
 import type { CatalogTree } from '../tree/model';
 import { whenShown } from '../tree/shown';
 import type { ShownView } from '../tree/shown';
@@ -30,6 +32,7 @@ import {
   WINDOWS_FOLDER,
   writeWindowEntry,
 } from './discovery';
+import { createEditorPort } from './editor-tools.vscode';
 import { createExecuteTools } from './execute.vscode';
 import type { ExecuteCore, ExecuteShared } from './execute.vscode';
 import { toolHistory } from './history';
@@ -51,7 +54,13 @@ const PROVIDER_ID = 'aantje.mcp';
 const SERVER_NAME = 'aantje';
 const BRIDGE_FILE = 'aantje-mcp-bridge.js';
 /** The Claude Code extension, which brings its own CLI. */
-const CLAUDE_CODE_EXTENSION = 'anthropic.claude-code';
+export const CLAUDE_CODE_EXTENSION = 'anthropic.claude-code';
+/** The command that adds the server to Claude Code for the user. */
+export const ADD_TO_CLAUDE_CODE = 'aantje.addMcpServerToClaudeCode';
+/** The skill whose text is the guide of the prompt ask_data; Copilot reads it through `contributes.chatSkills`. */
+const ASK_DATA_SKILL = join('skills', 'ask-data', 'SKILL.md');
+/** The skill whose text is the guide of the prompt load_files (#558). */
+const LOAD_FILES_SKILL = join('skills', 'load-files', 'SKILL.md');
 /** Set once the hint that offers the server to Claude Code was shown, or the server was added. */
 const HINT_SHOWN = 'aantje.mcp.claudeCodeHintShown';
 const ADD = 'Add to Claude Code';
@@ -82,9 +91,15 @@ export interface McpShared extends ExecuteShared {
   readonly secrets: Pick<SecretRegistry, 'redact'>;
   /** The view of aantje: the hint for Claude Code waits until the user sees it. */
   readonly view: ShownView;
+  /** The SQL editors and their results, for editor_context and run_in_editor. */
+  readonly editors: QueryEditors;
+  readonly panels: { lastRun(key: string): ResultsRunState | undefined };
 }
 
-const enabled = (): boolean => vscode.workspace.getConfiguration('aantje').get<boolean>('mcp.enabled', true);
+/** Whether the MCP server of aantje is switched on (`aantje.mcp.enabled`). */
+export const mcpEnabled = (): boolean =>
+  vscode.workspace.getConfiguration('aantje').get<boolean>('mcp.enabled', true);
+const enabled = mcpEnabled;
 
 /** The Claude Code CLI: the one the Claude Code extension brings, else `claude` on the path. */
 function claudeCli(): string {
@@ -98,6 +113,18 @@ function claudeCli(): string {
       )
     : undefined;
   return bundled && existsSync(bundled) ? bundled : 'claude';
+}
+
+/**
+ * Whether Claude Code has the server of aantje in its configuration: true or false when its CLI answered, undefined when
+ * it is missing or did not answer in time.
+ */
+export async function claudeCodeHasServer(): Promise<boolean | undefined> {
+  return run(claudeCli(), ['mcp', 'get', SERVER_NAME], { timeout: CLI_TIMEOUT_MS }).then(
+    () => true,
+    (error: { killed?: boolean; code?: unknown }) =>
+      error.killed !== true && typeof error.code === 'number' ? false : undefined,
+  );
 }
 
 /** Copies the bridge to its version-independent place, when it is missing or differs. */
@@ -146,6 +173,52 @@ function catalogEnv(core: McpCore, { logger, parser, secrets }: McpShared): McpC
   };
 }
 
+/** What the tools of every session read: the catalog, the statements, the MCP Query History, the SQL editors, the skill. */
+function toolsEnv(
+  context: vscode.ExtensionContext,
+  core: McpCore,
+  shared: McpShared,
+  execute: McpCatalogEnv['execute'],
+): { catalog: McpCatalogEnv; editorPort: vscode.Disposable } {
+  const editors = createEditorPort({
+    editors: shared.editors,
+    results: shared.panels,
+    kindOf: (id) =>
+      core.store.get(id)?.kind ??
+      optionalConnections.list().find((connection) => connection.id === id)?.module,
+  });
+  const base = catalogEnv(core, shared);
+  return {
+    catalog: {
+      ...base,
+      execute,
+      history: toolHistory(core.mcpHistory, base),
+      editors: editors.port,
+      askData: skillText(context.asAbsolutePath(ASK_DATA_SKILL), shared.logger),
+      loadFiles: skillText(context.asAbsolutePath(LOAD_FILES_SKILL), shared.logger),
+      resultApp: skillText(context.asAbsolutePath('dist/mcp-app.html'), shared.logger),
+    },
+    editorPort: editors.disposable,
+  };
+}
+
+/** The text of a skill of the extension, read once; undefined when the file cannot be read. */
+function skillText(path: string, logger: Logger): () => string | undefined {
+  let text: string | undefined;
+  let read = false;
+  return () => {
+    if (!read) {
+      read = true;
+      try {
+        text = readFileSync(path, 'utf8');
+      } catch (error) {
+        logger.warn(`MCP: the skill ${path} could not be read: ${messageOf(error)}`);
+      }
+    }
+    return text;
+  };
+}
+
 /**
  * Removes the window files that no running window owns: a hard stop of the editor (a container that is rebuilt, a
  * killed extension host) leaves its file behind, and a bridge must not take it for a window.
@@ -169,8 +242,7 @@ export function registerMcpServer(
 ): vscode.Disposable[] {
   const { logger, register, view } = shared;
   const execute = createExecuteTools(core, shared);
-  const base = catalogEnv(core, shared);
-  const catalog = { ...base, execute: execute.env, history: toolHistory(core.mcpHistory, base) };
+  const { catalog, editorPort } = toolsEnv(context, core, shared, execute.env);
   const folder = join(context.globalStorageUri.fsPath, 'mcp');
   const bridge = join(folder, BRIDGE_FILE);
   const declared = (context.extension.packageJSON as { version?: unknown }).version;
@@ -294,12 +366,7 @@ export function registerMcpServer(
     }
     await context.globalState.update(HINT_SHOWN, true);
     // Only a clear "not there" asks: a CLI that is missing or does not answer in time stays quiet.
-    const missing = await run(claudeCli(), ['mcp', 'get', SERVER_NAME], { timeout: CLI_TIMEOUT_MS }).then(
-      () => false,
-      (error: { killed?: boolean; code?: unknown }) =>
-        error.killed !== true && typeof error.code === 'number',
-    );
-    if (!missing) return;
+    if ((await claudeCodeHasServer()) !== false) return;
     const answer = await vscode.window.showInformationMessage(
       'Claude Code can read the connected lakes of aantje through its MCP server: the objects, their statistics and the maintenance advice. Add the server to Claude Code for your user?',
       ADD,
@@ -318,10 +385,11 @@ export function registerMcpServer(
       if (event.affectsConfiguration('aantje.mcp.enabled')) enqueue(enabled() ? start : stop);
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => enqueue(writeEntry)),
-    register('aantje.addMcpServerToClaudeCode', addToClaudeCode),
+    register(ADD_TO_CLAUDE_CODE, addToClaudeCode),
     ...registerMcpHistory({ history: core.mcpHistory, tree: core.catalogTree, register }),
     changed,
     execute,
+    editorPort,
     { dispose: () => enqueue(stop) },
   ];
 }

@@ -12,21 +12,29 @@ export interface Relation {
 /** Key of the grid panel of a relation at a snapshot; JSON, so no combination of names imitates another key. */
 export function gridKey(relation: Relation, snapshot: SnapshotId | undefined): string {
   const { connectionId, table } = relation;
-  return JSON.stringify([connectionId, table.schema, table.table, snapshot ?? 'latest']);
+  return JSON.stringify([
+    connectionId,
+    table.catalog ?? null,
+    table.schema,
+    table.table,
+    snapshot ?? 'latest',
+  ]);
 }
 
 /**
  * Title of the grid panel; connection and snapshot tell apart same-named tables (a tree following the latest snapshot
- * passes the concrete id).
+ * passes the concrete id). A DuckDB database without DuckLake (`lake` false) has no snapshot to name.
  */
 export function gridTitle(
   relation: Relation,
   connectionName: string,
   snapshot: SnapshotId | undefined,
   limit: number,
+  lake = true,
 ): string {
-  const { schema, table } = relation.table;
-  return `${schema}.${table} (top ${limit}) · ${connectionName} @${snapshot ?? 'latest'}`;
+  const { schema, table, catalog } = relation.table;
+  const where = lake ? `${connectionName} @${snapshot ?? 'latest'}` : connectionName;
+  return `${catalog === undefined ? '' : `${catalog}.`}${schema}.${table} (top ${limit}) · ${where}`;
 }
 
 /** Key of the grid panel of a table's changes; the range is part of it, so every range has its own panel. */
@@ -63,6 +71,15 @@ export function relationOf(ref: NodeRef): Relation | undefined {
         kind: 'view',
         table: { schema: ref.schema.name, table: ref.view.name },
       };
+    // A table or view of a database attached to a DuckDB database without DuckLake (#552).
+    case 'attached':
+      return ref.relation && ref.schemaName !== undefined && ref.column === undefined
+        ? {
+            connectionId: ref.connectionId,
+            kind: ref.relation.kind,
+            table: { catalog: ref.database.name, schema: ref.schemaName, table: ref.relation.name },
+          }
+        : undefined;
     default:
       return undefined;
   }

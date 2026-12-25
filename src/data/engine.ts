@@ -2,6 +2,7 @@ import type * as Duckdb from '@duckdb/node-api';
 import { AantjeError } from '../errors';
 import type { SnapshotId } from '../catalog/model';
 import {
+  LAKE,
   changeColumnsQuery,
   changeCountsQuery,
   changesQuery,
@@ -26,6 +27,8 @@ import { gridColumns, toGridValue, typeOf } from './grid-values';
 import { maskSecrets } from '../secrets';
 import { withoutInvisible } from '../markdown';
 import { withOpenLake } from './open-lake';
+import { withPlainFile, withPlainRelation } from './plain-relation';
+import { notALake } from '../plain/reader';
 import { CHANGE_COLUMNS, FILE_PREVIEW_LIMIT, PREVIEW_LIMIT } from './types';
 import { guardRelation } from './guard';
 import type { GuardOptions } from './guard';
@@ -36,9 +39,9 @@ import type { DataAccess, GridData, RelationColumn, TableRef } from './types';
  * call.
  */
 export function previewTable(access: DataAccess, table: TableRef, signal?: AbortSignal): Promise<GridData> {
-  return withLake(access, table, signal, async (connection) => {
+  return withLake(access, table, signal, async (connection, alias) => {
     const started = performance.now();
-    const reader = await connection.runAndReadAll(previewQuery(table));
+    const reader = await connection.runAndReadAll(previewQuery(table, alias));
     const all = reader.getRowsJson().map((row) => row.map(toGridValue));
     return {
       table,
@@ -86,6 +89,7 @@ export async function withFile<T>(
   signal: AbortSignal | undefined,
   use: (connection: Duckdb.DuckDBConnection, relation: string) => Promise<T>,
 ): Promise<T> {
+  if (access.plainDatabase) return withPlainFile(access, await access.plainDatabase(), file, signal, use);
   const newest = { ...access, snapshot: undefined };
   return withOpenLake({
     engine: await loadEngine(),
@@ -122,6 +126,7 @@ export async function readChanges(
   signal?: AbortSignal,
 ): Promise<ChangesResult> {
   const { from, to } = range;
+  if (access.plainDatabase) throw notALake('Show Changes');
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to <= from) {
     throw new AantjeError(
       'QUERY_FAILED',
@@ -197,11 +202,13 @@ export function describeRelation(
   table: TableRef,
   signal?: AbortSignal,
 ): Promise<readonly RelationColumn[]> {
-  return withLake(access, table, signal, async (connection) => {
+  return withLake(access, table, signal, async (connection, alias) => {
     // Types come from the result as in the grid: DESCRIBE quotes struct field names only where required, so the tree
     // and grid header would differ. DESCRIBE supplies only nullability (its third column, 'YES' / 'NO').
-    const result = await connection.runAndReadAll(columnsQuery(table));
-    const described = (await connection.runAndReadAll(`DESCRIBE ${columnsQuery(table)}`)).getRowsJson();
+    const result = await connection.runAndReadAll(columnsQuery(table, alias));
+    const described = (
+      await connection.runAndReadAll(`DESCRIBE ${columnsQuery(table, alias)}`)
+    ).getRowsJson();
     return result.columnNames().map((name, index): RelationColumn => ({
       name,
       type: typeOf(result, index),
@@ -238,17 +245,19 @@ export function withWholeRelation<T>(
   use: (connection: Duckdb.DuckDBConnection, relation: string) => Promise<T>,
   extra?: ExtraExtensions,
 ): Promise<T> {
-  return withLake(access, table, signal, (connection) => use(connection, relationName(table)), {
+  return withLake(access, table, signal, (connection, alias) => use(connection, relationName(table, alias)), {
     limitSetupOnly: true,
     ...(extra ? { extra } : {}),
   });
 }
 
+// The read of a relation, in an engine of its own with the lake attached, or on the shared database of a `plain`
+// connection (#512); `query` gets the name that stands for the catalog in a three-part name.
 async function withLake<T>(
   access: DataAccess,
   table: TableRef,
   signal: AbortSignal | undefined,
-  query: (connection: Duckdb.DuckDBConnection) => Promise<T>,
+  query: (connection: Duckdb.DuckDBConnection, alias: string) => Promise<T>,
   options: Pick<GuardOptions, 'range'> & {
     readonly limitSetupOnly?: boolean;
     readonly extra?: ExtraExtensions;
@@ -256,6 +265,24 @@ async function withLake<T>(
 ): Promise<T> {
   const subject = `"${table.schema}.${table.table}"`;
   const { extra } = options;
+  if (access.plainDatabase) {
+    const limited = options.limitSetupOnly !== true && access.timeoutMs !== undefined;
+    return withPlainRelation(
+      access,
+      await access.plainDatabase(),
+      table,
+      signal,
+      async (connection, alias) => {
+        if (extra) await loadExtra(connection, extra, access);
+        return query(connection, alias);
+      },
+      {
+        cancelledText: `Reading ${subject} was cancelled.`,
+        activity: `Reading ${subject}`,
+        ...(limited ? { limitMs: access.timeoutMs } : {}),
+      },
+    );
+  }
   return withOpenLake({
     engine: await loadEngine(),
     access,
@@ -278,7 +305,7 @@ async function withLake<T>(
           range: options.range,
           storage: access.storage?.config,
         });
-        return await query(connection);
+        return await query(connection, LAKE);
       } finally {
         // Also after a failure, which leaves the transaction aborted; the error handler asks the connection more.
         await connection.run('ROLLBACK').catch(() => undefined);
@@ -302,6 +329,19 @@ async function withLake<T>(
       return dataError(cause, phase, access, table, facts);
     },
   });
+}
+
+// The further extensions of a read on a shared database, which loads them for every connection of it.
+async function loadExtra(
+  connection: Duckdb.DuckDBConnection,
+  extra: ExtraExtensions,
+  access: DataAccess,
+): Promise<void> {
+  try {
+    for (const sql of extra.statements) await connection.run(sql);
+  } catch (cause) {
+    throw extensionFailure(extra.subject, scrubbed(cause, secretsOf(access)).line);
+  }
 }
 
 /** Facts for error messages only; what the catalog cannot answer is left out. Exported for its test. */
