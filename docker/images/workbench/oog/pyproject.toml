@@ -13,7 +13,7 @@ dependencies = [
     # DuckDB with DuckLake (extension ducklake exists for v2.0.1 on linux_amd64 and linux_arm64)
     "duckdb==2.0.1",
     "pandas==2.3.3",
-    "pyarrow==26.0.0",
+    "pyarrow==26.0.1",
     "polars==2.1.0",
     # notebooks: kernel, %sql / %%sql, headless execution
     "ipykernel==7.4.0",
